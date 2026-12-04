@@ -4,6 +4,10 @@ import {
   DEFAULT_SUBCLASS_FEATURES,
   DEFAULT_SUBCLASSES,
 } from './classProgressionData.ts';
+import { DEFAULT_FEATS_FULL, DEFAULT_FEATURE_OPTIONS } from './featureOptionsData.ts';
+import { computeHeroCombatModifiers } from './featureRules.ts';
+import { DEFAULT_SPELLCASTING_GEAR_ITEMS } from './spellcastingRules.ts';
+import { DEFAULT_SPELLS } from './spellsData.ts';
 import type {
   AbilityModifierRef,
   AbilityRef,
@@ -205,6 +209,24 @@ export const DEFAULT_CONDITIONS: ConditionRef[] = [
       'Авто при 3 успехах спасброска от смерти (или лечении Медициной): 0 HP, остаётся Бессознательный, спасброски от смерти остановлены.',
     description:
       'Вы остаётесь с 0 Хитов и в состоянии Бессознательный, но угроза немедленной смерти миновала.\n\nНет спасбросков. Вы больше не совершаете спасброски от смерти в начале своего хода.\n\nХрупкое состояние. Если вы получите любой урон, стабилизация спадает — вы снова становитесь Умирающим и получаете провал спасброска от смерти. Если восстановить хотя бы 1 Хит, вы приходите в сознание.',
+  },
+  {
+    id: 'silenced',
+    name: 'Тишина',
+    automationKey: 'silenced',
+    automatedSummary:
+      'Блокирует сотворение любых заклинаний с вербальным (В) компонентом.',
+    description:
+      'Персонаж не может издавать звуки (например, находится в области заклинания «Тишина» или имеет кляп во рту). Невозможно сотворять заклинания, требующие Вербального (В) компонента.',
+  },
+  {
+    id: 'raging',
+    name: 'Ярость',
+    automationKey: 'raging',
+    automatedSummary:
+      'В состоянии Ярости запрещено сотворять заклинания и поддерживать Концентрацию (активная концентрация немедленно спадает).',
+    description:
+      'Боевая ярость Варвара: сопротивление дробящему, колющему и рубящему урону, бонус к урону рукопашных атак Силой, но невозможно сотворять заклинания и поддерживать Концентрацию.',
   },
 ];
 
@@ -631,82 +653,11 @@ export function createDefaultCatalogs(): GameCatalogs {
         skillIds: ['sleight_of_hand', 'deception'],
       },
     ],
-    feats: [
-      {
-        id: 'alert',
-        name: 'Бдительный',
-        automatedSummary: AUTOMATED_FEAT_SUMMARIES.alert,
-        description:
-          'Владение Инициативой: при броске Инициативы добавляйте свой Бонус владения. Обмен Инициативой: сразу после броска Инициативы вы можете обменяться значениями Инициативы с одним согласным союзником в том же бою (если никто из вас не Недееспособен).',
-      },
-      {
-        id: 'lucky',
-        name: 'Везучий',
-        description:
-          'Очки везения (равны Бонусу владения, восстанавливаются после Долгого отдыха). Преимущество: потратьте 1 Очко везения при Тесте К20, чтобы получить Преимущество. Помеха: когда существо совершает бросок атаки по вам, потратьте 1 Очко везения, чтобы наложить Помеху.',
-      },
-      {
-        id: 'tavern_brawler',
-        name: 'Дебошир',
-        automatedSummary: AUTOMATED_FEAT_SUMMARIES.tavern_brawler,
-        description:
-          'Усиленный безоружный удар (1к4 + мод. Силы дробящего урона) с перебросом «1» на кости урона. Владение импровизированным оружием. Толчок: 1 раз в ход при попадании Безоружным ударом частью действия Атака можно оттолкнуть цель на 5 футов.',
-      },
-      {
-        id: 'tough',
-        name: 'Крепкий',
-        description:
-          'Ваш максимум Хитов увеличивается на величину, равную удвоенному уровню персонажа, на котором вы получаете эту черту. При каждом последующем получении уровня ваш максимум Хитов увеличивается ещё на 2 Хита.',
-      },
-      {
-        id: 'healer',
-        name: 'Лекарь',
-        description:
-          'Боевой целитель: действием Использование потратьте 1 применение Комплекта целителя на существо в пределах 5 футов — оно может потратить Кость хитов и восстановить результат броска + ваш Бонус владения. Переброс лечения: перебрасывайте «1» на костях лечения.',
-      },
-      {
-        id: 'crafter',
-        name: 'Мастеровой',
-        description:
-          'Владение тремя Ремесленными инструментами. Скидка 20% при покупке немагических предметов. Быстрое изготовление: после Долгого отдыха можно изготовить простой предмет снаряжения (существует до следующего Долгого отдыха).',
-      },
-      {
-        id: 'musician',
-        name: 'Музыкант',
-        description:
-          'Владение тремя Музыкальными инструментами. Ободряющая песня: по завершении Короткого или Долгого отдыха вы можете сыграть песню и дать Героическое вдохновение союзникам (число целей равно вашему Бонусу владения).',
-      },
-      {
-        id: 'savage_attacker',
-        name: 'Неистово атакующий',
-        description:
-          'Один раз за ход, когда вы попадаете по цели оружием, вы можете бросить кости урона этого оружия дважды и использовать любой из результатов.',
-      },
-      {
-        id: 'skilled',
-        name: 'Одарённый',
-        description:
-          'Вы получаете владение тремя навыками или инструментами в любой комбинации на ваш выбор. Черту можно брать повторно.',
-      },
-      {
-        id: 'magic_initiate_wizard',
-        name: 'Посвящённый в магию (Волшебник)',
-        description:
-          'Вы изучаете 2 заговора и 1 заклинание 1-го уровня из списка Волшебника (заклинательная характеристика на выбор: Интеллект, Мудрость или Харизма). Заклинание всегда подготовлено, его можно сотворить 1 раз без траты ячейки за Долгий отдых.',
-      },
-      {
-        id: 'magic_initiate_druid',
-        name: 'Посвящённый в магию (Друид)',
-        description:
-          'Вы изучаете 2 заговора и 1 заклинание 1-го уровня из списка Друида (заклинательная характеристика на выбор: Интеллект, Мудрость или Харизма). Заклинание всегда подготовлено, его можно сотворить 1 раз без траты ячейки за Долгий отдых.',
-      },
-      {
-        id: 'magic_initiate_cleric',
-        name: 'Посвящённый в магию (Жрец)',
-        description:
-          'Вы изучаете 2 заговора и 1 заклинание 1-го уровня из списка Жреца (заклинательная характеристика на выбор: Интеллект, Мудрость или Харизма). Заклинание всегда подготовлено, его можно сотворить 1 раз без траты ячейки за Долгий отдых.',
-      },
-    ],
+    feats: DEFAULT_FEATS_FULL.map((f) => ({
+      ...f,
+      automatedSummary: AUTOMATED_FEAT_SUMMARIES[f.id] ?? f.automatedSummary,
+    })),
+    featureOptions: DEFAULT_FEATURE_OPTIONS.map((o) => ({ ...o })),
     species: [
       {
         id: 'human',
@@ -959,6 +910,16 @@ export function createDefaultCatalogs(): GameCatalogs {
       ...g,
       compatibleWeaponIds: g.compatibleWeaponIds ? [...g.compatibleWeaponIds] : undefined,
     })),
+    spells: DEFAULT_SPELLS.map((s) => ({
+      ...s,
+      classIds: [...s.classIds],
+      subclassIds: s.subclassIds ? [...s.subclassIds] : undefined,
+      subclassLabels: s.subclassLabels ? [...s.subclassLabels] : undefined,
+      materialComponents: s.materialComponents
+        ? s.materialComponents.map((m) => ({ ...m }))
+        : undefined,
+      appliedConditions: s.appliedConditions ? [...s.appliedConditions] : undefined,
+    })),
     monsters: [
       {
         id: 'mon-rat',
@@ -1161,6 +1122,9 @@ export function computePlayerAcDetails(
     classId?: string;
     subclassId?: string;
     level?: number;
+    conditions?: string[];
+    featureState?: PlayerCharacter['featureState'];
+    featIds?: string[];
   },
   catalogs: GameCatalogs
 ): { total: number; breakdown: string; automatedBy?: string } {
@@ -1314,10 +1278,31 @@ export function computePlayerAcDetails(
     shieldLabel = ` + ${shieldItem.name} (${formatModifier(shieldBonus)})`;
   }
 
+  const combatMods = computeHeroCombatModifiers(
+    {
+      classId: player.classId ?? '',
+      subclassId: player.subclassId,
+      level: player.level ?? 1,
+      abilities: player.abilities,
+      inventory: player.inventory,
+      conditions: player.conditions ?? [],
+      featureState: player.featureState,
+      featIds: player.featIds ?? [],
+    },
+    catalogs
+  );
+  const featureAcBonus = combatMods.acBonus;
+  const featureAcLabel =
+    combatMods.acBonusParts.length > 0 ? ` ${combatMods.acBonusParts.join(' ')}` : '';
+  const combinedAuto =
+    automatedBy && combatMods.acBonusParts.length > 0
+      ? `${automatedBy}; ${combatMods.acBonusParts.join(', ')}`
+      : automatedBy ?? (combatMods.acBonusParts.length > 0 ? combatMods.acBonusParts.join(', ') : undefined);
+
   return {
-    total: Math.max(1, baseAc + shieldBonus),
-    breakdown: `${baseLabel}${shieldLabel}`,
-    automatedBy,
+    total: Math.max(1, baseAc + shieldBonus + featureAcBonus),
+    breakdown: `${baseLabel}${shieldLabel}${featureAcLabel}`,
+    automatedBy: combinedAuto,
   };
 }
 
@@ -1326,6 +1311,9 @@ export function computePlayerAc(
     classId?: string;
     subclassId?: string;
     level?: number;
+    conditions?: string[];
+    featureState?: PlayerCharacter['featureState'];
+    featIds?: string[];
   },
   catalogs: GameCatalogs
 ): number {
@@ -1580,6 +1568,12 @@ export function computePlayerEffectiveSpeed(
       bonusFt += monkBonus;
       parts.push(`+${monkBonus} фт. (Движение без доспехов)`);
     }
+  }
+
+  // Ranger Roving (lvl 6+, no heavy armor)
+  if (player.classId === 'ranger' && level >= 6 && !hasHeavyArmor) {
+    bonusFt += 10;
+    parts.push('+10 фт. (Бродяга)');
   }
 
   if (effects.speedPenaltyFt > 0) {
@@ -1878,6 +1872,7 @@ export const DEFAULT_GEAR_ITEMS: GearItemRef[] = [
     storedAmmoId: 'gear-arrows',
     description: 'Колчан вмещает до 20 Стрел.',
   },
+  ...DEFAULT_SPELLCASTING_GEAR_ITEMS,
 ];
 
 export const DEFAULT_WEAPONS: WeaponRef[] = [
@@ -2117,9 +2112,39 @@ export function getGearKindLabel(kind: GearItemKind): string {
       return 'Боеприпас';
     case 'container':
       return 'Контейнер';
+    case 'spellbook':
+      return 'Книга заклинаний';
+    case 'spellcasting_focus':
+      return 'Фокусировка';
+    case 'material_component':
+      return 'Компонент (М)';
     default:
       return 'Предмет снаряжения';
   }
+}
+
+export function findUnproficientEquippedArmor(
+  player: Pick<PlayerCharacter, 'proficiencyIds' | 'inventory'>,
+  catalogs: GameCatalogs
+): InventoryItem | null {
+  for (const item of player.inventory ?? []) {
+    if (!item.equipped || item.category !== 'armor') continue;
+    const cat = resolveInventoryArmorCategory(item, catalogs);
+    if (!cat) continue;
+    if (cat === 'light' && !hasProficiencyFor(player, catalogs, 'armor_light', [['лёгк', 'доспех'], ['легк', 'доспех']])) {
+      return item;
+    }
+    if (cat === 'medium' && !hasProficiencyFor(player, catalogs, 'armor_medium', [['средн', 'доспех']])) {
+      return item;
+    }
+    if (cat === 'heavy' && !hasProficiencyFor(player, catalogs, 'armor_heavy', [['тяжёл', 'доспех'], ['тяжел', 'доспех']])) {
+      return item;
+    }
+    if (cat === 'shield' && !hasProficiencyFor(player, catalogs, 'armor_shield', [['щит']])) {
+      return item;
+    }
+  }
+  return null;
 }
 
 export function resolveWeaponCatalogItem(

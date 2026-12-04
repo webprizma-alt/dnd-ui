@@ -101,8 +101,21 @@ import type {
   WeaponCategory,
   WeaponRangeType,
 } from '../../shared/types';
+import {
+  formatSpellAoeShort,
+  normalizePlayerSpellcasting,
+  resolveAlwaysPreparedSpells,
+} from '../../shared/spellcastingRules';
+import { getHeroFeatureChoiceRequirements } from '../../shared/featureRules';
 import { CharacterCreationModal } from '../components/CharacterCreationModal';
-import { TacticalMap, type DmTacticalOverlay } from '../components/TacticalMap';
+import { DmFeaturesPanel } from '../components/DmFeaturesPanel';
+import { DmMagicPanel } from '../components/DmMagicPanel';
+import {
+  isCellInSpellAoe,
+  TacticalMap,
+  type DmSpellAoeOverlay,
+  type DmTacticalOverlay,
+} from '../components/TacticalMap';
 import { VisionSelector } from '../components/VisionSelector';
 import { useGameSocket } from '../useGameSocket';
 
@@ -111,7 +124,7 @@ interface DmViewProps {
 }
 
 type DmTab = 'queue' | 'players' | 'events' | 'tokens';
-type PlayerSubTab = 'combat' | 'checks' | 'gear' | 'profile';
+type PlayerSubTab = 'combat' | 'features' | 'magic' | 'checks' | 'gear' | 'profile';
 
 const PRESET_COLORS = ['#F59E0B', '#10B981', '#38BDF8', '#A855F7', '#EC4899', '#EF4444'];
 
@@ -163,6 +176,7 @@ export function DmView({ onNavigate }: DmViewProps) {
   const [expandedDmFeatureId, setExpandedDmFeatureId] = useState<string | null>(null);
   const [showDmTacticalOverlay, setShowDmTacticalOverlay] = useState(true);
   const [selectedAttackOverlayId, setSelectedAttackOverlayId] = useState<string>('all');
+  const [spellAoeTarget, setSpellAoeTarget] = useState<{ x: number; y: number } | null>(null);
   const [activeHotspotPopover, setActiveHotspotPopover] = useState<LocationHotspot | null>(null);
   const [showHiddenHotspots, setShowHiddenHotspots] = useState(false);
   const [movePartyOnTravel, setMovePartyOnTravel] = useState(true);
@@ -1482,6 +1496,28 @@ export function DmView({ onNavigate }: DmViewProps) {
                   maxFt: resolved.maxFt,
                 });
               }
+              // Prepared / always-prepared / cantrip spells with distance or AoE
+              const turnSc = normalizePlayerSpellcasting(turnPlayer.spellcasting);
+              const turnAlwaysIds = resolveAlwaysPreparedSpells(turnPlayer, catalogs).map(
+                (e) => e.spellId
+              );
+              const turnSpellIds = Array.from(
+                new Set([...turnSc.cantripIds, ...turnAlwaysIds, ...turnSc.preparedSpellIds])
+              );
+              for (const sid of turnSpellIds) {
+                const sp = (catalogs.spells ?? []).find((s) => s.id === sid);
+                if (!sp) continue;
+                if (sp.rangeFt === null && !sp.aoeShape) continue;
+                const dist = sp.rangeFt ?? 0;
+                const aoeShort = formatSpellAoeShort(sp);
+                attackOptions.push({
+                  id: `spell:${sp.id}`,
+                  label: `✦ ${sp.name}`,
+                  rangeLabel: aoeShort ? `${dist} фт. / ${aoeShort}` : `${dist} фт.`,
+                  normalFt: dist,
+                  maxFt: dist,
+                });
+              }
             } else if (turnMonster) {
               for (const act of turnMonster.actions) {
                 const resolved = resolveMonsterActionRange(act);
@@ -1500,11 +1536,30 @@ export function DmView({ onNavigate }: DmViewProps) {
               }
             }
 
+            const selectedOverlaySpell = selectedAttackOverlayId.startsWith('spell:')
+              ? (catalogs.spells ?? []).find(
+                  (s) => s.id === selectedAttackOverlayId.slice('spell:'.length)
+                ) ?? null
+              : null;
+
             const activeAttacks =
               selectedAttackOverlayId === 'all'
-                ? attackOptions
+                ? attackOptions.filter((a) => !a.id.startsWith('spell:'))
                 : attackOptions.filter((a) => a.id === selectedAttackOverlayId);
-            const effectiveAttacks = activeAttacks.length > 0 ? activeAttacks : attackOptions;
+            const effectiveAttacks =
+              activeAttacks.length > 0
+                ? activeAttacks
+                : selectedOverlaySpell && selectedOverlaySpell.rangeFt !== null
+                  ? [
+                      {
+                        id: selectedAttackOverlayId,
+                        label: selectedOverlaySpell.name,
+                        rangeLabel: `${selectedOverlaySpell.rangeFt} фт.`,
+                        normalFt: selectedOverlaySpell.rangeFt,
+                        maxFt: selectedOverlaySpell.rangeFt,
+                      },
+                    ]
+                  : attackOptions.filter((a) => !a.id.startsWith('spell:'));
 
             const hasEffectiveAttacks = effectiveAttacks.length > 0;
             const attackNormalFt = hasEffectiveAttacks
@@ -1514,6 +1569,47 @@ export function DmView({ onNavigate }: DmViewProps) {
               ? effectiveAttacks.reduce((acc, item) => Math.max(acc, item.maxFt), 0)
               : null;
             const attackIncludesSelf = effectiveAttacks.some((item) => item.normalFt === 0);
+
+            const activeSpellAoe: DmSpellAoeOverlay | null =
+              selectedOverlaySpell?.aoeShape && selectedOverlaySpell.aoeSizeFt && turnToken
+                ? {
+                    shape: selectedOverlaySpell.aoeShape,
+                    sizeFt: selectedOverlaySpell.aoeSizeFt,
+                    widthFt: selectedOverlaySpell.aoeWidthFt ?? null,
+                    targetX:
+                      selectedOverlaySpell.aoeShape === 'emanation'
+                        ? turnToken.x
+                        : spellAoeTarget?.x ?? turnToken.x,
+                    targetY:
+                      selectedOverlaySpell.aoeShape === 'emanation'
+                        ? turnToken.y
+                        : spellAoeTarget?.y ?? turnToken.y,
+                    label: selectedOverlaySpell.name,
+                  }
+                : null;
+
+            const tokensInSpellAoe =
+              activeSpellAoe && turnToken
+                ? dmState.tokens.filter((tok) => {
+                    for (let dx = 0; dx < (tok.size || 1); dx++) {
+                      for (let dy = 0; dy < (tok.size || 1); dy++) {
+                        if (
+                          isCellInSpellAoe(
+                            turnToken.x,
+                            turnToken.y,
+                            turnToken.size || 1,
+                            tok.x + dx,
+                            tok.y + dy,
+                            activeSpellAoe
+                          )
+                        ) {
+                          return true;
+                        }
+                      }
+                    }
+                    return false;
+                  })
+                : [];
 
             const visionEntries = turnPlayer
               ? turnPlayer.visions
@@ -1555,6 +1651,7 @@ export function DmView({ onNavigate }: DmViewProps) {
                     attackNormalFt,
                     attackMaxFt,
                     attackIncludesSelf,
+                    spellAoe: activeSpellAoe,
                   }
                 : null;
 
@@ -1639,8 +1736,28 @@ export function DmView({ onNavigate }: DmViewProps) {
                           ) : (
                             <span className="text-slate-500">
                               {turnPlayer
-                                ? 'Нет экипированного оружия'
+                                ? 'Нет экипированного оружия или заклинаний'
                                 : 'Нет действий с указанной дистанцией'}
+                            </span>
+                          )}
+                          {activeSpellAoe && (
+                            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-purple-950/60 border border-purple-500/50 text-purple-200">
+                              <span>
+                                AoE «{activeSpellAoe.label}» (клик по карте)
+                                {tokensInSpellAoe.length > 0
+                                  ? ` · Задеты (${tokensInSpellAoe.length}): ${tokensInSpellAoe.map((t) => t.label).join(', ')}`
+                                  : ' · Никого'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedAttackOverlayId('all');
+                                  setSpellAoeTarget(null);
+                                }}
+                                className="text-purple-300 hover:text-white ml-1"
+                              >
+                                ×
+                              </button>
                             </span>
                           )}
 
@@ -1757,6 +1874,21 @@ export function DmView({ onNavigate }: DmViewProps) {
                     }}
                     onMoveToken={(tokenId, x, y) => send({ type: 'dm:moveToken', tokenId, x, y })}
                     onHotspotClick={(hs) => setActiveHotspotPopover(hs)}
+                    onMapClick={
+                      activeSpellAoe
+                        ? (pctX, pctY) => {
+                            const gx = Math.max(
+                              0,
+                              Math.min(dmState.map.cols - 1, Math.floor((pctX / 100) * dmState.map.cols))
+                            );
+                            const gy = Math.max(
+                              0,
+                              Math.min(dmState.map.rows - 1, Math.floor((pctY / 100) * dmState.map.rows))
+                            );
+                            setSpellAoeTarget({ x: gx, y: gy });
+                          }
+                        : undefined
+                    }
                   />
 
             {activeHotspotPopover && (() => {
@@ -2484,13 +2616,15 @@ export function DmView({ onNavigate }: DmViewProps) {
                         </div>
                       )}
 
-                    {/* Reorganized 4-Tab Hero Workspace: Бой / Проверки / Снаряжение / Анкета */}
-                    <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#0B0F17] border border-slate-800 text-[11px] font-medium">
+                    {/* 6-Tab Hero Workspace: Бой / Умения / Магия / Проверки / Вещи / Анкета */}
+                    <div className="grid grid-cols-6 gap-1 p-1 rounded-lg bg-[#0B0F17] border border-slate-800 text-[11px] font-medium">
                       {(
                         [
                           { id: 'combat', label: 'Бой' },
+                          { id: 'features', label: 'Умения' },
+                          { id: 'magic', label: 'Магия' },
                           { id: 'checks', label: 'Проверки' },
-                          { id: 'gear', label: 'Снаряжение' },
+                          { id: 'gear', label: 'Вещи' },
                           { id: 'profile', label: 'Анкета' },
                         ] as const
                       ).map((tab) => (
@@ -2498,16 +2632,53 @@ export function DmView({ onNavigate }: DmViewProps) {
                           key={tab.id}
                           type="button"
                           onClick={() => setPlayerSubTab(tab.id)}
-                          className={`py-1.5 px-1.5 rounded-md transition-colors whitespace-nowrap ${
+                          className={`py-1.5 px-1 rounded-md transition-colors whitespace-nowrap relative ${
                             playerSubTab === tab.id
                               ? 'bg-[#131A26] text-amber-400'
                               : 'text-slate-400 hover:text-slate-200'
                           }`}
                         >
                           {tab.label}
+                          {tab.id === 'features' &&
+                            getHeroFeatureChoiceRequirements(selectedPlayer).some(
+                              (g) => g.selectedCount < g.limit
+                            ) && (
+                              <span className="inline-block w-1.5 h-1.5 rounded-full bg-amber-400 ml-1 align-top" />
+                            )}
+                          {tab.id === 'magic' &&
+                            selectedPlayer.spellcasting?.pendingConcentrationCheck && (
+                              <span className="inline-block w-1.5 h-1.5 rounded-full bg-rose-500 ml-1 align-top" />
+                            )}
                         </button>
                       ))}
                     </div>
+
+                    {/* SUB-TAB FEATURES: УМЕНИЯ КЛАССОВ/ПОДКЛАССОВ, РЕСУРСЫ, БОЕВЫЕ СТИЛИ, СЛ */}
+                    {playerSubTab === 'features' && (
+                      <DmFeaturesPanel
+                        player={selectedPlayer}
+                        catalogs={catalogs}
+                        send={send}
+                      />
+                    )}
+
+                    {/* SUB-TAB MAGIC: ЗАКЛИНАНИЯ, ЯЧЕЙКИ, КОНЦЕНТРАЦИЯ, ОТДЫХ */}
+                    {playerSubTab === 'magic' && (
+                      <DmMagicPanel
+                        player={selectedPlayer}
+                        catalogs={catalogs}
+                        isInCombat={
+                          dmState.scene.mode === 'combat' ||
+                          Boolean(dmState.scene.activeTurnTokenId)
+                        }
+                        send={send}
+                        onSelectSpellOverlay={(overlayId) => {
+                          setSelectedAttackOverlayId(overlayId);
+                          setShowDmTacticalOverlay(true);
+                          setSpellAoeTarget(null);
+                        }}
+                      />
+                    )}
 
                     {/* SUB-TAB 1: БОЙ (HP, КЗ, Скорость, Инициатива, Действия, Состояния, Ресурсы класса) */}
                     {playerSubTab === 'combat' && (() => {
@@ -2535,6 +2706,81 @@ export function DmView({ onNavigate }: DmViewProps) {
 
                       return (
                         <div className="space-y-4">
+                          {/* Compact Concentration Alert in Combat Tab */}
+                          {(selectedPlayer.spellcasting?.activeConcentration ||
+                            selectedPlayer.spellcasting?.pendingConcentrationCheck) && (
+                            <div
+                              className={`p-2.5 rounded-xl border text-xs space-y-1.5 ${
+                                selectedPlayer.spellcasting.pendingConcentrationCheck
+                                  ? 'bg-rose-950/55 border-rose-500/60'
+                                  : 'bg-amber-950/25 border-amber-500/40'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-amber-200">
+                                  Концентрация: «
+                                  {selectedPlayer.spellcasting.activeConcentration?.spellName ||
+                                    selectedPlayer.spellcasting.pendingConcentrationCheck?.spellName}
+                                  »
+                                </span>
+                                {!selectedPlayer.spellcasting.pendingConcentrationCheck && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      send({
+                                        type: 'dm:resolveConcentration',
+                                        playerId: selectedPlayer.id,
+                                        outcome: 'drop',
+                                      })
+                                    }
+                                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-rose-600 text-[11px] text-slate-200"
+                                  >
+                                    Снять
+                                  </button>
+                                )}
+                              </div>
+                              {selectedPlayer.spellcasting.pendingConcentrationCheck && (
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <span className="text-rose-200">
+                                    Урон {selectedPlayer.spellcasting.pendingConcentrationCheck.damage}{' '}
+                                    → Спас. Тел.{' '}
+                                    <strong className="font-mono text-white">
+                                      СЛ {selectedPlayer.spellcasting.pendingConcentrationCheck.dc}
+                                    </strong>
+                                  </span>
+                                  <div className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        send({
+                                          type: 'dm:resolveConcentration',
+                                          playerId: selectedPlayer.id,
+                                          outcome: 'maintain',
+                                        })
+                                      }
+                                      className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[11px]"
+                                    >
+                                      Удержал
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        send({
+                                          type: 'dm:resolveConcentration',
+                                          playerId: selectedPlayer.id,
+                                          outcome: 'drop',
+                                        })
+                                      }
+                                      className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11px]"
+                                    >
+                                      Потерял
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
                           {/* Encumbrance Disadvantage Callout in Combat Tab */}
                           {encumbrance.tier !== 'none' && (
                             <div

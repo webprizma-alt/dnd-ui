@@ -77,6 +77,10 @@ import {
   sortLevels,
 } from '../../shared/catalogDefaults';
 import type { InventoryItem, ItemCategory, UserAccount } from '../../shared/types';
+import { getHeroFeatureChoiceRequirements } from '../../shared/featureRules';
+import { getHeroSpellcastingProfile } from '../../shared/spellcastingRules';
+import { PlayerFeaturesPanel } from '../components/PlayerFeaturesPanel';
+import { PlayerMagicTab } from '../components/PlayerMagicTab';
 import { compressImageFileToDataUrl } from '../imageUtils';
 import { useGameSocket } from '../useGameSocket';
 
@@ -84,7 +88,7 @@ interface PlayerViewProps {
   onNavigate: (path: string) => void;
 }
 
-type MobileTab = 'inventory' | 'hero' | 'events';
+type MobileTab = 'inventory' | 'hero' | 'magic' | 'events';
 
 const ACCOUNT_STORAGE_KEY = 'dnd_account_id';
 const PLAYER_STORAGE_KEY = 'dnd_selected_player_id';
@@ -135,6 +139,7 @@ export function PlayerView({ onNavigate }: PlayerViewProps) {
   const [isRegistering, setIsRegistering] = useState(false);
 
   const [activeTab, setActiveTab] = useState<MobileTab>('hero');
+  const [heroSubTab, setHeroSubTab] = useState<'overview' | 'features'>('overview');
   const [confirmUseId, setConfirmUseId] = useState<string | null>(null);
   const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
   const [expandedFeatureId, setExpandedFeatureId] = useState<string | null>(null);
@@ -1788,6 +1793,43 @@ export function PlayerView({ onNavigate }: PlayerViewProps) {
         {/* TAB 2: FULL CHARACTER SHEET */}
         {activeTab === 'hero' && (
           <section className="space-y-4">
+            {/* Sub-tab switcher: Обзор / Умения */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#131A26] border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setHeroSubTab('overview')}
+                className={`min-h-[44px] rounded-lg text-xs font-semibold transition-colors ${
+                  heroSubTab === 'overview'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-slate-100'
+                }`}
+              >
+                Обзор героя
+              </button>
+              <button
+                type="button"
+                onClick={() => setHeroSubTab('features')}
+                className={`min-h-[44px] rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 ${
+                  heroSubTab === 'features'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-slate-100'
+                }`}
+              >
+                <span>Умения и стили</span>
+                {getHeroFeatureChoiceRequirements(self).some((g) => g.selectedCount < g.limit) && (
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      heroSubTab === 'features' ? 'bg-slate-950' : 'bg-amber-400'
+                    }`}
+                  />
+                )}
+              </button>
+            </div>
+
+            {heroSubTab === 'features' ? (
+              <PlayerFeaturesPanel player={self} catalogs={catalogs} send={send} />
+            ) : (
+            <>
             {/* Core Character Identity, HP & XP */}
             <div className="rounded-2xl bg-[#131A26] border border-slate-800 p-5 space-y-4">
               <div className="flex items-start justify-between gap-3.5">
@@ -2777,6 +2819,8 @@ export function PlayerView({ onNavigate }: PlayerViewProps) {
                   : 'У вас пока нет секретных подсказок или личных заметок от мастера.'}
               </p>
             </div>
+            </>
+            )}
           </section>
         )}
 
@@ -2820,53 +2864,95 @@ export function PlayerView({ onNavigate }: PlayerViewProps) {
             </div>
           </section>
         )}
+
+        {activeTab === 'magic' && self && (
+          <PlayerMagicTab
+            player={self}
+            catalogs={catalogs}
+            isInCombat={
+              playerState.scene.mode === 'combat' ||
+              Boolean(playerState.scene.activeTurnTokenId)
+            }
+            send={send}
+          />
+        )}
       </main>
 
       {/* Fixed Bottom Mobile Thumb-Zone Tab Bar (<= 15% viewport height) */}
-      <nav
-        aria-label="Навигация игрока"
-        className="fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#0B0F17]/95 backdrop-blur-md border-t border-slate-800 grid grid-cols-3"
-      >
-        <button
-          type="button"
-          onClick={() => setActiveTab('inventory')}
-          className={`min-h-[44px] flex flex-col items-center justify-center gap-1 transition-colors ${
-            activeTab === 'inventory' ? 'text-amber-400' : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Backpack className="w-5 h-5" />
-          <span className="text-[11px] font-medium">Инвентарь</span>
-        </button>
+      {(() => {
+        const showMagicTab = Boolean(
+          self &&
+            (getHeroSpellcastingProfile(self).isSpellcaster ||
+              (self.spellcasting?.extraAlwaysPreparedIds?.length ?? 0) > 0 ||
+              self.spellcasting?.dmUnlockedPreparation)
+        );
+        return (
+          <nav
+            aria-label="Навигация игрока"
+            className={`fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#0B0F17]/95 backdrop-blur-md border-t border-slate-800 grid ${
+              showMagicTab ? 'grid-cols-4' : 'grid-cols-3'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setActiveTab('inventory')}
+              className={`min-h-[44px] flex flex-col items-center justify-center gap-1 transition-colors ${
+                activeTab === 'inventory' ? 'text-amber-400' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Backpack className="w-5 h-5" />
+              <span className="text-[11px] font-medium">Инвентарь</span>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('hero')}
-          className={`min-h-[44px] flex flex-col items-center justify-center gap-1 transition-colors ${
-            activeTab === 'hero' ? 'text-amber-400' : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <User className="w-5 h-5" />
-          <span className="text-[11px] font-medium">Герой</span>
-        </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('hero')}
+              className={`min-h-[44px] flex flex-col items-center justify-center gap-1 transition-colors ${
+                activeTab === 'hero' ? 'text-amber-400' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <User className="w-5 h-5" />
+              <span className="text-[11px] font-medium">Герой</span>
+            </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveTab('events')}
-          className={`min-h-[44px] relative flex flex-col items-center justify-center gap-1 transition-colors ${
-            activeTab === 'events' ? 'text-amber-400' : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <div className="relative">
-            <Bell className="w-5 h-5" />
-            {privateEventsCount > 0 && (
-              <span className="sr-only">Личных уведомлений: {privateEventsCount}</span>
+            {showMagicTab && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('magic')}
+                className={`min-h-[44px] relative flex flex-col items-center justify-center gap-1 transition-colors ${
+                  activeTab === 'magic' ? 'text-amber-400' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="relative">
+                  <Sparkles className="w-5 h-5" />
+                  {self?.spellcasting?.pendingConcentrationCheck && (
+                    <span className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-rose-500" />
+                  )}
+                </div>
+                <span className="text-[11px] font-medium">Магия</span>
+              </button>
             )}
-          </div>
-          <span className="text-[11px] font-medium">
-            События {privateEventsCount > 0 ? `(${privateEventsCount})` : ''}
-          </span>
-        </button>
-      </nav>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('events')}
+              className={`min-h-[44px] relative flex flex-col items-center justify-center gap-1 transition-colors ${
+                activeTab === 'events' ? 'text-amber-400' : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <div className="relative">
+                <Bell className="w-5 h-5" />
+                {privateEventsCount > 0 && (
+                  <span className="sr-only">Личных уведомлений: {privateEventsCount}</span>
+                )}
+              </div>
+              <span className="text-[11px] font-medium">
+                События {privateEventsCount > 0 ? `(${privateEventsCount})` : ''}
+              </span>
+            </button>
+          </nav>
+        );
+      })()}
       {/* Hero AI Portrait Generation Bottom Sheet */}
       {portraitSheetOpen && (
         <div

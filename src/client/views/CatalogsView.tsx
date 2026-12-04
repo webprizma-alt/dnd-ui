@@ -52,6 +52,10 @@ import {
   sortAbilityModifiers,
   sortLevels,
 } from '../../shared/catalogDefaults';
+import { FEAT_CATEGORY_LABELS } from '../../shared/featureRules';
+import { SPELL_FOCUS_LABELS } from '../../shared/spellcastingRules';
+import { FeatureOptionsCatalogPanel } from '../components/FeatureOptionsCatalogPanel';
+import { SpellCatalogPanel } from '../components/SpellCatalogPanel';
 import type {
   AbilityModifierRef,
   AbilityRef,
@@ -61,8 +65,10 @@ import type {
   CatalogKey,
   ClassFeatureRef,
   ClassRef,
+  FeatCategory,
   ClassResourceScaling,
   ConditionRef,
+  SpellcastingFocusType,
   EntityVisionEntry,
   FeatRef,
   GearItemKind,
@@ -144,9 +150,15 @@ const SECTIONS: CatalogSectionMeta[] = [
   },
   {
     key: 'feats',
-    label: 'Черты',
-    subtitle: 'Черты предысторий (происхождения) и особые таланты героев: название и что даёт черта.',
+    label: 'Черты и стили',
+    subtitle: 'Боевые стили (11), черты происхождения, общие, эпические дары, метки дракона и тёмные дары (PHB 2024).',
     icon: Sparkles,
+  },
+  {
+    key: 'featureOptions',
+    label: 'Опции классов',
+    subtitle: 'Таинственные воззвания, Метамагия, Приёмы мастера боя, Планы реплик, Ордены, Хитрые и Жестокие удары.',
+    icon: SlidersHorizontal,
   },
   {
     key: 'species',
@@ -211,8 +223,14 @@ const SECTIONS: CatalogSectionMeta[] = [
   {
     key: 'gearItems',
     label: 'Вещи',
-    subtitle: 'Боеприпасы (Стрелы, Болты), контейнеры (Колчан, Футляр) с лимитами вместимости и предметы снаряжения.',
+    subtitle: 'Боеприпасы, контейнеры, книги заклинаний, фокусировки, материальные компоненты и снаряжение.',
     icon: Backpack,
+  },
+  {
+    key: 'spells',
+    label: 'Заклинания',
+    subtitle: 'Полный справочник заклинаний D&D 2024 (заговоры и 1–9 круги) с компонентами, областями и описаниями для ДМ и игрока.',
+    icon: Sparkles,
   },
   {
     key: 'monsters',
@@ -279,6 +297,9 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
   const [featureLevelDraft, setFeatureLevelDraft] = useState<number>(1);
   const [classFeatureFilterClassId, setClassFeatureFilterClassId] = useState<string>('fighter');
   const [subFeatureClassIdDraft, setSubFeatureClassIdDraft] = useState<string>('fighter');
+  const [featCategoryDraft, setFeatCategoryDraft] = useState<FeatCategory>('fighting_style');
+  const [featCategoryFilter, setFeatCategoryFilter] = useState<'all' | FeatCategory>('all');
+  const [featPrereqDraft, setFeatPrereqDraft] = useState<string>('');
   const [subFeatureSubclassIdDraft, setSubFeatureSubclassIdDraft] = useState<string>('');
   const [subFeatureLevelDraft, setSubFeatureLevelDraft] = useState<number>(3);
   const [subFeatureFilterClassId, setSubFeatureFilterClassId] = useState<string>('fighter');
@@ -318,6 +339,9 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
   const [gearCompatibleWeaponsDraft, setGearCompatibleWeaponsDraft] = useState<string[]>([]);
   const [gearCapacityDraft, setGearCapacityDraft] = useState<number>(20);
   const [gearStoredAmmoIdDraft, setGearStoredAmmoIdDraft] = useState<string>('');
+  const [gearFocusTypeDraft, setGearFocusTypeDraft] = useState<SpellcastingFocusType>('arcane');
+  const [gearCostGpDraft, setGearCostGpDraft] = useState<string>('');
+  const [gearConsumedOnCastDraft, setGearConsumedOnCastDraft] = useState<boolean>(false);
   const [gearFilter, setGearFilter] = useState<'all' | GearItemKind>('all');
 
   // Armor form drafts (structured AC constructor) & filter
@@ -614,6 +638,8 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
       setEditingId(ft.id);
       setNameDraft(ft.name);
       setDescDraft(ft.description);
+      setFeatCategoryDraft(ft.category ?? 'general');
+      setFeatPrereqDraft(ft.prerequisite ?? '');
     } else if (activeSection === 'species') {
       const entry = item as SpeciesRef;
       setEditingId(entry.id);
@@ -669,6 +695,9 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
       setGearCompatibleWeaponsDraft([...(g.compatibleWeaponIds ?? [])]);
       setGearCapacityDraft(g.capacity ?? 20);
       setGearStoredAmmoIdDraft(g.storedAmmoId ?? '');
+      setGearFocusTypeDraft(g.focusType ?? 'arcane');
+      setGearCostGpDraft(typeof g.costGp === 'number' ? String(g.costGp) : '');
+      setGearConsumedOnCastDraft(Boolean(g.consumedOnCast));
       setDescDraft(g.description || '');
     } else if (activeSection === 'weapons') {
       const wp = item as WeaponRef;
@@ -886,9 +915,12 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
         item: {
           id: editingId ?? '',
           name: nameDraft.trim(),
+          category: featCategoryDraft,
+          prerequisite: featPrereqDraft.trim() || undefined,
           description: descDraft.trim(),
         },
       });
+      setFeatPrereqDraft('');
     } else if (activeSection === 'species') {
       if (!nameDraft.trim()) return;
       send({
@@ -1001,6 +1033,13 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
           capacity:
             gearKindDraft === 'container' ? Math.max(1, Math.round(gearCapacityDraft || 20)) : undefined,
           storedAmmoId: gearKindDraft === 'container' ? gearStoredAmmoIdDraft || null : null,
+          focusType: gearKindDraft === 'spellcasting_focus' ? gearFocusTypeDraft : null,
+          costGp:
+            gearKindDraft === 'material_component' && gearCostGpDraft.trim()
+              ? Math.max(0, Number(gearCostGpDraft) || 0) || null
+              : null,
+          consumedOnCast:
+            gearKindDraft === 'material_component' ? gearConsumedOnCastDraft : undefined,
           description: descDraft.trim(),
         },
       });
@@ -1436,7 +1475,10 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
                 <p className="text-sm text-slate-400">{currentMeta.subtitle}</p>
               </div>
 
-              {activeSection !== 'levels' && activeSection !== 'abilityModifiers' && (
+              {activeSection !== 'levels' &&
+                activeSection !== 'abilityModifiers' &&
+                activeSection !== 'spells' &&
+                activeSection !== 'featureOptions' && (
                 <div className="relative w-full sm:w-64 shrink-0">
                   <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -1450,6 +1492,22 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
               )}
             </div>
 
+            {activeSection === 'spells' ? (
+              <SpellCatalogPanel
+                spells={catalogs.spells ?? []}
+                classes={catalogs.classes}
+                abilities={catalogs.abilities}
+                send={send}
+              />
+            ) : activeSection === 'featureOptions' ? (
+              <FeatureOptionsCatalogPanel
+                options={catalogs.featureOptions ?? []}
+                classes={catalogs.classes}
+                abilities={catalogs.abilities}
+                send={send}
+              />
+            ) : (
+            <>
             {/* Create / Edit Entry Form */}
             <form
               onSubmit={handleSubmit}
@@ -2249,10 +2307,21 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
                       type="text"
                       value={nameDraft}
                       onChange={(e) => setNameDraft(e.target.value)}
-                      placeholder="Название черты (напр. Бдительный)"
-                      className="sm:col-span-9 px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-800 text-xs text-slate-100"
+                      placeholder="Название черты (напр. Оборона)"
+                      className="sm:col-span-5 px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-800 text-xs text-slate-100"
                       required
                     />
+                    <select
+                      value={featCategoryDraft}
+                      onChange={(e) => setFeatCategoryDraft(e.target.value as FeatCategory)}
+                      className="sm:col-span-4 px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-800 text-xs text-slate-100"
+                    >
+                      {(Object.keys(FEAT_CATEGORY_LABELS) as FeatCategory[]).map((cat) => (
+                        <option key={cat} value={cat}>
+                          {FEAT_CATEGORY_LABELS[cat]}
+                        </option>
+                      ))}
+                    </select>
                     <button
                       type="submit"
                       className="sm:col-span-3 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
@@ -2261,6 +2330,13 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
                       <span>{editingId ? 'Сохранить' : 'Добавить черту'}</span>
                     </button>
                   </div>
+                  <input
+                    type="text"
+                    value={featPrereqDraft}
+                    onChange={(e) => setFeatPrereqDraft(e.target.value)}
+                    placeholder="Требования (опционально, напр. Уровень 4+, Сила 13+)"
+                    className="w-full px-3 py-2 rounded-lg bg-[#0B0F17] border border-slate-800 text-xs text-slate-100"
+                  />
                   <textarea
                     rows={3}
                     value={descDraft}
@@ -2519,7 +2595,10 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
                         [
                           ['ammunition', 'Боеприпас'],
                           ['container', 'Контейнер'],
-                          ['equipment', 'Предмет снаряжения'],
+                          ['spellbook', 'Книга заклинаний'],
+                          ['spellcasting_focus', 'Фокусировка'],
+                          ['material_component', 'М-компонент'],
+                          ['equipment', 'Снаряжение'],
                         ] as Array<[GearItemKind, string]>
                       ).map(([k, label]) => (
                         <button
@@ -2664,6 +2743,53 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
                               </option>
                             ))}
                         </select>
+                      </label>
+                    </div>
+                  )}
+
+                  {gearKindDraft === 'spellcasting_focus' && (
+                    <div className="grid sm:grid-cols-2 gap-3 p-3 rounded-lg bg-[#0B0F17] border border-slate-800">
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-400">Тип фокусировки</span>
+                        <select
+                          value={gearFocusTypeDraft}
+                          onChange={(e) => setGearFocusTypeDraft(e.target.value as SpellcastingFocusType)}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-[#131A26] border border-slate-800 text-xs text-slate-100"
+                        >
+                          {(Object.entries(SPELL_FOCUS_LABELS) as Array<[SpellcastingFocusType, string]>).map(
+                            ([fk, fl]) => (
+                              <option key={fk} value={fk}>
+                                {fl}
+                              </option>
+                            )
+                          )}
+                        </select>
+                      </label>
+                    </div>
+                  )}
+
+                  {gearKindDraft === 'material_component' && (
+                    <div className="grid sm:grid-cols-2 gap-3 p-3 rounded-lg bg-[#0B0F17] border border-slate-800 items-center">
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-400">Стоимость в золотых (зм, опционально)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          value={gearCostGpDraft}
+                          onChange={(e) => setGearCostGpDraft(e.target.value)}
+                          placeholder="Напр. 300"
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-[#131A26] border border-slate-800 text-xs font-mono text-amber-300"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-200 cursor-pointer pt-4">
+                        <input
+                          type="checkbox"
+                          checked={gearConsumedOnCastDraft}
+                          onChange={(e) => setGearConsumedOnCastDraft(e.target.checked)}
+                          className="accent-rose-500"
+                        />
+                        Расходуется при сотворении заклинания
                       </label>
                     </div>
                   )}
@@ -4311,60 +4437,119 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
               )}
 
               {activeSection === 'feats' && (
-                <div className="divide-y divide-slate-800/80">
-                  {catalogs.feats
-                    .filter(
-                      (ft) =>
-                        !q ||
-                        ft.name.toLowerCase().includes(q) ||
-                        ft.description.toLowerCase().includes(q)
-                    )
-                    .map((ft) => (
-                      <div
-                        key={ft.id}
-                        className="px-4 py-3 flex items-start justify-between gap-4 hover:bg-slate-800/30 transition-colors"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="text-sm font-semibold text-slate-100">{ft.name}</span>
-                            {ft.automatedSummary && (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[10px] font-medium text-emerald-300">
-                                <Zap className="w-3 h-3 shrink-0" />
-                                <span>Автоматизировано</span>
-                              </span>
-                            )}
-                          </div>
-                          {ft.automatedSummary && (
-                            <div className="text-[11px] text-emerald-300/95 bg-emerald-950/25 border border-emerald-500/25 rounded-md px-2.5 py-1">
-                              Автоэффект: {ft.automatedSummary}
+                <div>
+                  <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setFeatCategoryFilter('all')}
+                      className={`px-2.5 py-1 rounded-md text-xs transition-colors ${
+                        featCategoryFilter === 'all'
+                          ? 'bg-amber-500 text-slate-950 font-semibold'
+                          : 'bg-[#0B0F17] text-slate-300 border border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      Все ({catalogs.feats.length})
+                    </button>
+                    {(Object.keys(FEAT_CATEGORY_LABELS) as FeatCategory[]).map((cat) => {
+                      const cnt = catalogs.feats.filter((f) => (f.category ?? 'general') === cat).length;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setFeatCategoryFilter(cat)}
+                          className={`px-2.5 py-1 rounded-md text-xs transition-colors ${
+                            featCategoryFilter === cat
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
+                              : 'bg-[#0B0F17] text-slate-300 border border-slate-800 hover:border-slate-700'
+                          }`}
+                        >
+                          {FEAT_CATEGORY_LABELS[cat]} ({cnt})
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="divide-y divide-slate-800/80">
+                    {catalogs.feats
+                      .filter((ft) => {
+                        if (
+                          featCategoryFilter !== 'all' &&
+                          (ft.category ?? 'general') !== featCategoryFilter
+                        ) {
+                          return false;
+                        }
+                        if (!q) return true;
+                        return (
+                          ft.name.toLowerCase().includes(q) ||
+                          (ft.nameEn || '').toLowerCase().includes(q) ||
+                          (ft.prerequisite || '').toLowerCase().includes(q) ||
+                          ft.description.toLowerCase().includes(q)
+                        );
+                      })
+                      .map((ft) => {
+                        const catLabel = FEAT_CATEGORY_LABELS[ft.category ?? 'general'];
+                        const metaParts = [
+                          catLabel,
+                          ft.minLevel ? `от ${ft.minLevel} ур.` : null,
+                          ft.repeatable ? 'повторяемая' : null,
+                          ft.sourceName || null,
+                        ].filter(Boolean);
+                        return (
+                          <div
+                            key={ft.id}
+                            className="px-4 py-3 flex items-start justify-between gap-4 hover:bg-slate-800/30 transition-colors"
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-sm font-semibold text-slate-100">{ft.name}</span>
+                                {ft.nameEn && (
+                                  <span className="text-xs text-slate-500">{ft.nameEn}</span>
+                                )}
+                                {ft.automatedSummary && (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300">
+                                    <Zap className="w-3 h-3 shrink-0" />
+                                    <span>Авто</span>
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-400">{metaParts.join(' · ')}</div>
+                              {ft.prerequisite && (
+                                <div className="text-[11px] text-amber-300/85">
+                                  Требование: {ft.prerequisite}
+                                </div>
+                              )}
+                              {ft.automatedSummary && (
+                                <div className="text-[11px] text-emerald-300/95 bg-emerald-950/25 border border-emerald-500/25 rounded-md px-2.5 py-1">
+                                  Автоэффект: {ft.automatedSummary}
+                                </div>
+                              )}
+                              {ft.description && (
+                                <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-line line-clamp-4">
+                                  {ft.description}
+                                </p>
+                              )}
                             </div>
-                          )}
-                          {ft.description && (
-                            <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-line">
-                              {ft.description}
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => startEdit(ft)}
-                            className="p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors"
-                            aria-label="Редактировать"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(ft.id)}
-                            className="p-2 rounded-lg text-slate-500 hover:text-red-400 hover:bg-slate-800 transition-colors"
-                            aria-label="Удалить"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => startEdit(ft)}
+                                className="p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors"
+                                aria-label="Редактировать"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(ft.id)}
+                                className="p-2 rounded-lg text-slate-500 hover:text-red-400 hover:bg-slate-800 transition-colors"
+                                aria-label="Удалить"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
                 </div>
               )}
 
@@ -4782,6 +4967,9 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
                         ['all', 'Все'],
                         ['ammunition', 'Боеприпасы'],
                         ['container', 'Контейнеры'],
+                        ['spellbook', 'Книги заклинаний'],
+                        ['spellcasting_focus', 'Фокусировки'],
+                        ['material_component', 'М-компоненты'],
                         ['equipment', 'Снаряжение'],
                       ] as Array<['all' | GearItemKind, string]>
                     ).map(([key, label]) => (
@@ -5435,6 +5623,8 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
                 </div>
               )}
             </div>
+            </>
+            )}
           </div>
         </main>
       </div>

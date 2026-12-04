@@ -72,10 +72,80 @@ export interface AbilityModifierRef {
   modifier: number;
 }
 
+export type FeatCategory =
+  | 'origin'
+  | 'general'
+  | 'fighting_style'
+  | 'epic_boon'
+  | 'dragonmark'
+  | 'dark_gift';
+
 export interface FeatRef {
   id: string;
   name: string;
+  nameEn?: string;
+  category?: FeatCategory;
+  sourceName?: string;
+  sourceUrl?: string;
+  prerequisite?: string;
+  minLevel?: number | null;
+  repeatable?: boolean;
   description: string;
+  /** Sanitized description for player screens (enemy saving throws removed) */
+  playerDescription?: string;
+  /** Full original description (DM only; stripped from player WS payloads) */
+  dmDescription?: string;
+  /** Enemy saving throw ability ID if any (strictly hidden from Player views) */
+  saveAbilityId?: string | null;
+  automatedSummary?: string;
+}
+
+export type FeatureActionType =
+  | 'passive'
+  | 'action'
+  | 'bonus'
+  | 'reaction'
+  | 'free'
+  | 'special';
+
+export type FeatureRecharge =
+  | 'none'
+  | 'turn'
+  | 'short'
+  | 'long'
+  | 'short_one_long_all'
+  | 'special';
+
+export type FeatureOptionKind =
+  | 'invocation'
+  | 'metamagic'
+  | 'maneuver'
+  | 'artificer_plan'
+  | 'class_choice'
+  | 'cunning_strike'
+  | 'brutal_strike';
+
+export interface FeatureOptionRef {
+  id: string;
+  kind: FeatureOptionKind;
+  classId?: string;
+  subclassId?: string;
+  /** Logical choice group key (e.g. 'invocations', 'metamagic', 'maneuvers', 'cleric_order', 'druid_order') */
+  groupKey?: string;
+  name: string;
+  nameEn?: string;
+  sourceName?: string;
+  minLevel?: number | null;
+  prerequisite?: string;
+  resourceKey?: string;
+  resourceCost?: number | null;
+  resourceCostLabel?: string;
+  actionType?: FeatureActionType;
+  /** Enemy saving throw ability ID (strictly hidden from Player views) */
+  saveAbilityId?: string | null;
+  description: string;
+  playerDescription?: string;
+  dmDescription?: string;
   automatedSummary?: string;
 }
 
@@ -135,6 +205,17 @@ export interface ClassFeatureRef {
   level: number;
   name: string;
   description: string;
+  playerDescription?: string;
+  dmDescription?: string;
+  actionType?: FeatureActionType;
+  resourceKey?: string;
+  resourceCost?: number | null;
+  recharge?: FeatureRecharge;
+  /** Enemy saving throw ability ID (strictly hidden from Player views) */
+  saveAbilityId?: string | null;
+  /** Caster/hero ability ID used for DC calculation (8 + PB + mod) */
+  saveDcAbilityId?: string | null;
+  choiceGroupKey?: string;
   automatedSummary?: string;
 }
 
@@ -145,7 +226,46 @@ export interface SubclassFeatureRef {
   level: number;
   name: string;
   description: string;
+  playerDescription?: string;
+  dmDescription?: string;
+  actionType?: FeatureActionType;
+  resourceKey?: string;
+  resourceCost?: number | null;
+  recharge?: FeatureRecharge;
+  /** Enemy saving throw ability ID (strictly hidden from Player views) */
+  saveAbilityId?: string | null;
+  /** Hero ability ID used for DC calculation (8 + PB + mod) */
+  saveDcAbilityId?: string | null;
+  choiceGroupKey?: string;
   automatedSummary?: string;
+}
+
+export interface PlayerAsiChoice {
+  level: number;
+  mode: 'asi' | 'feat';
+  abilityBonuses?: Record<string, number>;
+  featId?: string | null;
+}
+
+export interface PlayerFeatureState {
+  /** Selected Fighting Style feat IDs (e.g. feat-365-defense) */
+  fightingStyleIds: string[];
+  /** Selected weapon IDs for Weapon Mastery */
+  weaponMasteryIds: string[];
+  /** Selected FeatureOptionRef IDs keyed by choice groupKey */
+  selectedOptionsByGroup: Record<string, string[]>;
+  /** Currently active Artificer replicated item option IDs */
+  activeReplicaIds?: string[];
+  /** ASI / General Feat / Epic Boon selections keyed by hero level */
+  asiChoices?: PlayerAsiChoice[];
+  /** Spent class/subclass resources keyed by resourceKey */
+  spentResources: Record<string, number>;
+  /** Active combat stances / feature toggles (e.g. rage, innate_sorcery, wild_shape) */
+  activeToggles: Record<string, boolean>;
+  /** Per-group replacement allowance ('none' | 'one' | 'full') */
+  swapAllowance?: Record<string, PreparationSwapMode>;
+  /** DM override allowing unrestricted option selection/replacement anytime */
+  dmUnlockedChoices?: boolean;
 }
 
 export interface BackgroundRef {
@@ -211,7 +331,20 @@ export interface WeaponMasteryRef {
   description: string;
 }
 
-export type GearItemKind = 'ammunition' | 'container' | 'equipment';
+export type GearItemKind =
+  | 'ammunition'
+  | 'container'
+  | 'spellbook'
+  | 'spellcasting_focus'
+  | 'material_component'
+  | 'equipment';
+
+export type SpellcastingFocusType =
+  | 'arcane'
+  | 'holy_symbol'
+  | 'druidic'
+  | 'instrument'
+  | 'artisan_tools';
 
 export interface GearItemRef {
   id: string;
@@ -229,7 +362,140 @@ export interface GearItemRef {
   capacity?: number;
   /** For container: ammunition gear item ID stored inside */
   storedAmmoId?: string | null;
+  /** For spellcasting_focus: which focus category it belongs to */
+  focusType?: SpellcastingFocusType | null;
+  /** Numeric cost in gp (for costly material components) */
+  costGp?: number | null;
+  /** True if this material component is consumed when cast */
+  consumedOnCast?: boolean;
   description: string;
+}
+
+export type SpellCastingTimeKind =
+  | 'action'
+  | 'bonus'
+  | 'reaction'
+  | 'minute'
+  | 'hour'
+  | 'special';
+
+export type SpellRangeKind =
+  | 'self'
+  | 'touch'
+  | 'feet'
+  | 'mile'
+  | 'sight'
+  | 'unlimited'
+  | 'special';
+
+export type SpellAoeShape =
+  | 'sphere'
+  | 'cone'
+  | 'cube'
+  | 'line'
+  | 'cylinder'
+  | 'emanation';
+
+export type SpellResolutionKind = 'none' | 'melee_attack' | 'ranged_attack' | 'save';
+
+export interface SpellMaterialComponentRef {
+  id: string;
+  name: string;
+  costGp?: number | null;
+  consumed?: boolean;
+}
+
+export interface SpellRef {
+  id: string;
+  sourceUrl?: string;
+  sourceName?: string;
+  name: string;
+  nameEn?: string;
+  /** 0 = Заговор (cantrip), 1..9 = spell circle */
+  level: number;
+  school: string;
+  castingTimeKind: SpellCastingTimeKind;
+  castingTimeText: string;
+  ritual: boolean;
+  rangeKind: SpellRangeKind;
+  /** Distance in feet (5 ft for Touch, 0 for Self, null for sight/unlimited/special) */
+  rangeFt: number | null;
+  rangeText: string;
+  aoeShape?: SpellAoeShape | null;
+  /** Radius (sphere/cylinder/emanation), length (cone/line), or side (cube) in feet */
+  aoeSizeFt?: number | null;
+  /** Width in feet for line templates (default 5) */
+  aoeWidthFt?: number | null;
+  componentV: boolean;
+  componentS: boolean;
+  componentM: boolean;
+  materialText?: string;
+  materialComponents?: SpellMaterialComponentRef[];
+  durationText: string;
+  concentration: boolean;
+  classIds: string[];
+  subclassIds?: string[];
+  subclassLabels?: string[];
+  resolutionKind: SpellResolutionKind;
+  /** Ability ID of target saving throw — strictly hidden from Player views */
+  saveAbilityId?: string | null;
+  /** Base damage or healing dice (e.g. "8к6") */
+  damageDice?: string;
+  damageType?: string;
+  isHealing?: boolean;
+  upcastText?: string;
+  /** Parsed incremental dice per slot above base level (e.g. "1к6") */
+  upcastDicePerSlot?: string;
+  cantripScalingText?: string;
+  appliedConditions?: string[];
+  /** Description sanitized for players (enemy saving throw clauses removed) */
+  playerDescription: string;
+  /** Full original description (DM only; stripped from player WS payloads) */
+  dmDescription: string;
+}
+
+export type PreparationSwapMode = 'none' | 'one' | 'full';
+
+export interface ActiveConcentrationState {
+  spellId: string;
+  spellName: string;
+  slotLevel: number;
+  startedAt: number;
+  durationText?: string;
+}
+
+export interface PendingConcentrationCheck {
+  spellId: string;
+  spellName: string;
+  damage: number;
+  dc: number;
+  createdAt: number;
+}
+
+export interface PlayerSpellcastingState {
+  cantripIds: string[];
+  /** Wizard spellbook entries (1..9 level) */
+  spellbookIds: string[];
+  /** Prepared / known 1..9 level spells (excluding always-prepared spells) */
+  preparedSpellIds: string[];
+  /** Extra always-prepared spells granted by feats/items/DM */
+  extraAlwaysPreparedIds?: string[];
+  /** Spent regular spell slots keyed by circle 1..9 */
+  spentSlotsByLevel: Record<number, number>;
+  /** Spent Warlock Pact Magic slots */
+  spentPactSlots?: number;
+  /** Warlock Mystic Arcanum levels (6..9) already expended since last Long Rest */
+  spentArcanumLevels?: number[];
+  /** Wizard Arcane Recovery used since last Long Rest */
+  arcaneRecoveryUsed?: boolean;
+  activeConcentration?: ActiveConcentrationState | null;
+  pendingConcentrationCheck?: PendingConcentrationCheck | null;
+  /** D&D 2024: true once hero casts a spell expending a spell slot during the current turn */
+  slotSpellCastThisTurn?: boolean;
+  preparationSwapMode?: PreparationSwapMode;
+  preparationSwapsRemaining?: number | null;
+  /** DM override allowing unrestricted spell selection/preparation anytime */
+  dmUnlockedPreparation?: boolean;
 }
 
 export interface WeaponRef {
@@ -330,6 +596,8 @@ export interface GameCatalogs {
   weapons: WeaponRef[];
   armors: ArmorRef[];
   gearItems: GearItemRef[];
+  spells: SpellRef[];
+  featureOptions: FeatureOptionRef[];
   monsters: MonsterRef[];
 }
 
@@ -356,6 +624,9 @@ export interface InventoryItem {
   ammoItemId?: string | null;
   gearKind?: GearItemKind;
   packQuantity?: number;
+  focusType?: SpellcastingFocusType | null;
+  costGp?: number | null;
+  consumedOnCast?: boolean;
   armorCategory?: ArmorCategory;
   damage?: string;
   properties?: string;
@@ -517,6 +788,8 @@ export interface PlayerCharacter extends PublicPlayerInfo {
   visions?: EntityVisionEntry[];
   inventory: InventoryItem[];
   gold: number;
+  spellcasting?: PlayerSpellcastingState;
+  featureState?: PlayerFeatureState;
   privateNote: string;
 }
 
@@ -812,6 +1085,8 @@ export type ClientMessage =
   | { type: 'dm:upsertCatalogItem'; catalog: 'weapons'; item: WeaponRef }
   | { type: 'dm:upsertCatalogItem'; catalog: 'armors'; item: ArmorRef }
   | { type: 'dm:upsertCatalogItem'; catalog: 'gearItems'; item: GearItemRef }
+  | { type: 'dm:upsertCatalogItem'; catalog: 'spells'; item: SpellRef }
+  | { type: 'dm:upsertCatalogItem'; catalog: 'featureOptions'; item: FeatureOptionRef }
   | { type: 'dm:upsertCatalogItem'; catalog: 'monsters'; item: MonsterRef }
   | { type: 'dm:deleteCatalogItem'; catalog: CatalogKey; itemId: string }
   | { type: 'dm:resetCatalogs' }
@@ -823,6 +1098,93 @@ export type ClientMessage =
       playerId: string;
       ammoItemId: string;
       delta?: number;
+    }
+  | {
+      type: 'player:updateSpellSelections';
+      playerId: string;
+      cantripIds?: string[];
+      spellbookIds?: string[];
+      preparedSpellIds?: string[];
+    }
+  | {
+      type: 'dm:updatePlayerSpellcasting';
+      playerId: string;
+      patch: Partial<PlayerSpellcastingState>;
+    }
+  | {
+      type: 'dm:castSpell';
+      playerId: string;
+      spellId: string;
+      slotLevel?: number;
+      usePactSlot?: boolean;
+      asRitual?: boolean;
+      advanceClockForRitual?: boolean;
+      force?: boolean;
+    }
+  | {
+      type: 'dm:grantMissingSpellComponents';
+      playerId: string;
+      spellId: string;
+    }
+  | {
+      type: 'dm:resolveConcentration';
+      playerId: string;
+      outcome: 'maintain' | 'drop';
+    }
+  | {
+      type: 'dm:setSpellSlotSpent';
+      playerId: string;
+      level: number;
+      spent: number;
+      isPact?: boolean;
+    }
+  | {
+      type: 'dm:applyArcaneRecovery';
+      playerId: string;
+      recoverByLevel: Record<number, number>;
+    }
+  | {
+      type: 'dm:triggerRest';
+      restType: 'short' | 'long';
+      playerId?: string | 'all';
+      advanceClock?: boolean;
+    }
+  | {
+      type: 'player:updateFeatureChoices';
+      playerId: string;
+      fightingStyleIds?: string[];
+      weaponMasteryIds?: string[];
+      groupKey?: string;
+      optionIds?: string[];
+      activeReplicaIds?: string[];
+    }
+  | {
+      type: 'dm:updatePlayerFeatureState';
+      playerId: string;
+      patch: Partial<PlayerFeatureState>;
+    }
+  | {
+      type: 'dm:useFeature';
+      playerId: string;
+      featureId: string;
+      featureName?: string;
+      resourceKey?: string;
+      cost?: number;
+      toggleKey?: string;
+      force?: boolean;
+      note?: string;
+    }
+  | {
+      type: 'dm:setFeatureResourceSpent';
+      playerId: string;
+      resourceKey: string;
+      spent: number;
+    }
+  | {
+      type: 'dm:toggleFeatureState';
+      playerId: string;
+      toggleKey: string;
+      active: boolean;
     };
 
 export type ServerMessage =

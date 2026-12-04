@@ -19,7 +19,17 @@ import type {
   LocationKind,
   MapConfig,
   MapToken,
+  SpellAoeShape,
 } from '../../shared/types';
+
+export interface DmSpellAoeOverlay {
+  shape: SpellAoeShape;
+  sizeFt: number;
+  widthFt?: number | null;
+  targetX: number;
+  targetY: number;
+  label?: string;
+}
 
 export interface DmTacticalOverlay {
   tokenId: string;
@@ -28,6 +38,57 @@ export interface DmTacticalOverlay {
   attackNormalFt: number | null;
   attackMaxFt: number | null;
   attackIncludesSelf?: boolean;
+  spellAoe?: DmSpellAoeOverlay | null;
+}
+
+export function isCellInSpellAoe(
+  casterX: number,
+  casterY: number,
+  casterSize: number,
+  cellX: number,
+  cellY: number,
+  aoe: DmSpellAoeOverlay
+): boolean {
+  const sizeFt = Math.max(5, aoe.sizeFt || 5);
+  const { shape, targetX, targetY } = aoe;
+  if (shape === 'emanation') {
+    const d = computeGridDistanceFt(casterX, casterY, casterSize, cellX, cellY);
+    return d <= sizeFt;
+  }
+  if (shape === 'sphere' || shape === 'cylinder') {
+    const dx = (cellX - targetX) * 5;
+    const dy = (cellY - targetY) * 5;
+    return Math.hypot(dx, dy) <= sizeFt;
+  }
+  if (shape === 'cube') {
+    const cells = Math.max(1, Math.round(sizeFt / 5));
+    const half = Math.floor(cells / 2);
+    const minX = targetX - half;
+    const minY = targetY - half;
+    return cellX >= minX && cellX < minX + cells && cellY >= minY && cellY < minY + cells;
+  }
+  if (shape === 'cone' || shape === 'line') {
+    const ox = casterX + (casterSize - 1) / 2;
+    const oy = casterY + (casterSize - 1) / 2;
+    const dirX = targetX - ox;
+    const dirY = targetY - oy;
+    const dirLen = Math.hypot(dirX, dirY);
+    if (dirLen < 0.001) return false;
+    const ux = dirX / dirLen;
+    const uy = dirY / dirLen;
+    const vx = (cellX - ox) * 5;
+    const vy = (cellY - oy) * 5;
+    const proj = vx * ux + vy * uy;
+    if (proj <= 0 || proj > sizeFt) return false;
+    const perp = Math.abs(vx * -uy + vy * ux);
+    if (shape === 'line') {
+      const halfW = Math.max(2.5, (aoe.widthFt || 5) / 2);
+      return perp <= halfW;
+    }
+    // D&D cone: width at distance d equals d (so half-width = d / 2)
+    return perp <= proj * 0.5 + 1.5;
+  }
+  return false;
 }
 
 export interface TimeOfDayTint {
@@ -325,7 +386,8 @@ export function TacticalMap({
   };
 
   const handleBoardClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!interactive || !hotspotEditMode || !onMapClick) return;
+    if (!interactive || !onMapClick) return;
+    if (!hotspotEditMode && !dmOverlay?.spellAoe) return;
     const pct = getPercentFromClient(e.clientX, e.clientY);
     if (pct) {
       onMapClick(pct.x, pct.y);
@@ -424,7 +486,8 @@ export function TacticalMap({
           const hasAttackRange =
             (dmOverlay.attackNormalFt !== null && dmOverlay.attackNormalFt >= 0) ||
             (dmOverlay.attackMaxFt !== null && dmOverlay.attackMaxFt >= 0);
-          if (!hasVisionShade && !hasAttackRange) return null;
+          const spellAoe = dmOverlay.spellAoe ?? null;
+          if (!hasVisionShade && !hasAttackRange && !spellAoe) return null;
 
           const totalCells = map.cols * map.rows;
           return (
@@ -460,7 +523,16 @@ export function TacticalMap({
                   dmOverlay.attackMaxFt > dmOverlay.attackNormalFt &&
                   distFt <= dmOverlay.attackMaxFt;
 
+                const inSpellAoe = spellAoe
+                  ? isCellInSpellAoe(originX, originY, originSize, cx, cy, spellAoe)
+                  : false;
+                const isAoeTargetCell =
+                  spellAoe !== null && cx === spellAoe.targetX && cy === spellAoe.targetY;
+
                 const layers: string[] = [];
+                if (inSpellAoe) {
+                  layers.push('linear-gradient(rgba(168, 85, 247, 0.38), rgba(168, 85, 247, 0.38))');
+                }
                 if (inSelfAttack) {
                   layers.push('linear-gradient(rgba(239, 68, 68, 0.36), rgba(239, 68, 68, 0.36))');
                 } else if (inNormalAttack) {
@@ -475,13 +547,17 @@ export function TacticalMap({
                   layers.push('linear-gradient(rgba(15, 23, 42, 0.36), rgba(15, 23, 42, 0.36))');
                 }
 
-                const boxShadow = inSelfAttack
-                  ? 'inset 0 0 0 2px rgba(248, 113, 113, 0.8)'
-                  : inNormalAttack
-                    ? 'inset 0 0 0 1px rgba(248, 113, 113, 0.4)'
-                    : inMaxAttack
-                      ? 'inset 0 0 0 1px rgba(248, 113, 113, 0.2)'
-                      : undefined;
+                const boxShadow = isAoeTargetCell
+                  ? 'inset 0 0 0 2px rgba(250, 204, 21, 0.95)'
+                  : inSpellAoe
+                    ? 'inset 0 0 0 1px rgba(192, 132, 252, 0.85)'
+                    : inSelfAttack
+                      ? 'inset 0 0 0 2px rgba(248, 113, 113, 0.8)'
+                      : inNormalAttack
+                        ? 'inset 0 0 0 1px rgba(248, 113, 113, 0.4)'
+                        : inMaxAttack
+                          ? 'inset 0 0 0 1px rgba(248, 113, 113, 0.2)'
+                          : undefined;
 
                 if (layers.length === 0 && !boxShadow) {
                   return <div key={idx} />;

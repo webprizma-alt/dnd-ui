@@ -6,6 +6,7 @@ import {
   AUTOMATED_SUBCLASS_FEATURE_SUMMARIES,
   canPlayerEquipItem,
   computeCurrentGameMinutes,
+  computeEquippedHandsUsage,
   computeHeroEncumbrance,
   computeLevelFromXp,
   computePlayerAc,
@@ -16,6 +17,7 @@ import {
   DEFAULT_GAME_CLOCK_SCALE,
   DYING_AUTO_CONDITIONS,
   ENCUMBRANCE_CONDITION_NAMES,
+  findUnproficientEquippedArmor,
   formatArmorClassFormula,
   formatModifier,
   formatWeaponPropertiesSummary,
@@ -39,6 +41,31 @@ import {
   sortAbilityModifiers,
   sortLevels,
 } from '../shared/catalogDefaults.ts';
+import {
+  buildPlayerSafeSpellDescription,
+  checkSpellMaterialComponents,
+  computeConcentrationDc,
+  DEFAULT_SPELLCASTING_GEAR_ITEMS,
+  evaluateSpellCast,
+  getHeroSpellcastingProfile,
+  hasHeroSpellbookInInventory,
+  normalizePlayerSpellcasting,
+  resolveAlwaysPreparedSpells,
+  sanitizeSpellForPlayer,
+  SPELLBOOK_GEAR_ID,
+} from '../shared/spellcastingRules.ts';
+import {
+  applyLevelUpToFeatureState,
+  applyRestToFeatureState,
+  buildPlayerSafeFeatureText,
+  getHeroFeatureChoiceRequirements,
+  getHeroTrackedResources,
+  normalizePlayerFeatureState,
+  sanitizeClassFeatureForPlayer,
+  sanitizeFeatForPlayer,
+  sanitizeFeatureOptionForPlayer,
+  sanitizeSubclassFeatureForPlayer,
+} from '../shared/featureRules.ts';
 import type {
   ArmorCategory,
   CatalogKey,
@@ -47,11 +74,15 @@ import type {
   ClientMessage,
   DeathSavesState,
   EntityVisionEntry,
+  FeatCategory,
+  FeatureActionType,
+  FeatureOptionKind,
   FullGameState,
   GameCatalogs,
   GameClockState,
   GameEventEntry,
   GameLocation,
+  GearItemKind,
   InitiativeEntry,
   LocationHotspot,
   MapLighting,
@@ -59,6 +90,12 @@ import type {
   PlayerCharacter,
   PlayerGameState,
   PublicPlayerInfo,
+  SpellAoeShape,
+  SpellcastingFocusType,
+  SpellCastingTimeKind,
+  SpellRangeKind,
+  SpellRef,
+  SpellResolutionKind,
   TvGameState,
   UserAccount,
   VisionBehavior,
@@ -632,10 +669,22 @@ export class GameStore {
         ? rawCatalogs.weaponMasteries
         : defaults.weaponMasteries;
 
-    const rawGearItems =
+    const baseGearItems =
       Array.isArray(rawCatalogs.gearItems) && rawCatalogs.gearItems.length > 0
-        ? rawCatalogs.gearItems
-        : defaults.gearItems;
+        ? [...rawCatalogs.gearItems]
+        : [...defaults.gearItems];
+    const existingGearIds = new Set(baseGearItems.map((g) => g.id));
+    for (const defSpellGear of DEFAULT_SPELLCASTING_GEAR_ITEMS) {
+      if (!existingGearIds.has(defSpellGear.id)) {
+        baseGearItems.push({ ...defSpellGear });
+      }
+    }
+    const rawGearItems = baseGearItems;
+
+    const rawSpells =
+      Array.isArray(rawCatalogs.spells) && rawCatalogs.spells.length > 0
+        ? rawCatalogs.spells
+        : defaults.spells;
 
     const rawWeapons =
       Array.isArray(rawCatalogs.weapons) && rawCatalogs.weapons.length > 0
@@ -808,15 +857,52 @@ export class GameStore {
         : defaults.visions;
     const validVisionIds = new Set(rawVisions.map((v) => v.id));
 
+    const defaultFeatsById = new Map(defaults.feats.map((f) => [f.id, f]));
     const rawFeats =
       Array.isArray(rawCatalogs.feats) && rawCatalogs.feats.length > 0
-        ? rawCatalogs.feats.map((f) => ({
-            id: f.id || makeId('feat'),
-            name: (f.name || '').trim() || 'Черта',
-            description: (f.description || '').trim(),
-            automatedSummary: f.automatedSummary ?? AUTOMATED_FEAT_SUMMARIES[f.id],
-          }))
-        : defaults.feats;
+        ? rawCatalogs.feats.map((f) => {
+            const def = defaultFeatsById.get(f.id);
+            return {
+              ...def,
+              ...f,
+              id: f.id || makeId('feat'),
+              name: (f.name || '').trim() || def?.name || 'Черта',
+              category: f.category ?? def?.category ?? 'origin',
+              description: (f.description || '').trim() || def?.description || '',
+              automatedSummary:
+                f.automatedSummary ?? def?.automatedSummary ?? AUTOMATED_FEAT_SUMMARIES[f.id],
+            };
+          })
+        : defaults.feats.map((f) => ({ ...f }));
+    // Merge newly added feats (Fighting Styles, General, Epic Boons, etc.) missing from persisted state
+    const existingFeatIds = new Set(rawFeats.map((f) => f.id));
+    for (const defFeat of defaults.feats) {
+      if (!existingFeatIds.has(defFeat.id)) {
+        rawFeats.push({ ...defFeat });
+      }
+    }
+
+    const defaultFeatureOptionsById = new Map(defaults.featureOptions.map((o) => [o.id, o]));
+    const rawFeatureOptions =
+      Array.isArray(rawCatalogs.featureOptions) && rawCatalogs.featureOptions.length > 0
+        ? rawCatalogs.featureOptions.map((o) => {
+            const def = defaultFeatureOptionsById.get(o.id);
+            return {
+              ...def,
+              ...o,
+              id: o.id || makeId('fopt'),
+              kind: o.kind ?? def?.kind ?? 'class_choice',
+              name: (o.name || '').trim() || def?.name || 'Опция',
+              description: (o.description || '').trim() || def?.description || '',
+            };
+          })
+        : defaults.featureOptions.map((o) => ({ ...o }));
+    const existingOptIds = new Set(rawFeatureOptions.map((o) => o.id));
+    for (const defOpt of defaults.featureOptions) {
+      if (!existingOptIds.has(defOpt.id)) {
+        rawFeatureOptions.push({ ...defOpt });
+      }
+    }
 
     const defaultConditionsById = new Map(defaults.conditions.map((c) => [c.id, c]));
     const rawConditions =
@@ -917,6 +1003,7 @@ export class GameStore {
     const rawClassFeatures =
       Array.isArray(rawCatalogs.classFeatures) && rawCatalogs.classFeatures.length > 0
         ? rawCatalogs.classFeatures.map((f) => ({
+            ...f,
             id: f.id || makeId('cfeat'),
             classId: f.classId || rawClasses[0]?.id || '',
             level: clamp(Math.round(Number(f.level) || 1), 1, 20),
@@ -929,6 +1016,7 @@ export class GameStore {
     const rawSubclassFeatures =
       Array.isArray(rawCatalogs.subclassFeatures) && rawCatalogs.subclassFeatures.length > 0
         ? rawCatalogs.subclassFeatures.map((f) => ({
+            ...f,
             id: f.id || makeId('scfeat'),
             classId: f.classId || rawClasses[0]?.id || '',
             subclassId: f.subclassId || '',
@@ -975,6 +1063,7 @@ export class GameStore {
       subclassFeatures: rawSubclassFeatures,
       backgrounds: rawBackgrounds,
       feats: rawFeats,
+      featureOptions: rawFeatureOptions,
       species:
         Array.isArray(rawCatalogs.species) && rawCatalogs.species.length > 0
           ? rawCatalogs.species
@@ -995,6 +1084,7 @@ export class GameStore {
       weapons: rawWeapons,
       armors: rawArmors,
       gearItems: rawGearItems,
+      spells: rawSpells,
       monsters: Array.isArray(rawCatalogs.monsters)
         ? rawCatalogs.monsters.map((m) => ({
             ...m,
@@ -1198,6 +1288,8 @@ export class GameStore {
               ? [{ visionId: 'normal', rangeFt: null }]
               : [],
         inventory: builtInventory,
+        spellcasting: normalizePlayerSpellcasting(p.spellcasting),
+        featureState: normalizePlayerFeatureState(p.featureState),
         privateNote: typeof p.privateNote === 'string' ? p.privateNote : '',
       };
     });
@@ -1483,7 +1575,14 @@ export class GameStore {
       locationAffectedByTimeOfDay: Boolean(activeLoc.affectedByTimeOfDay),
       gameClock: this.state.gameClock,
       tvDisplay: this.state.tvDisplay,
-      catalogs: this.state.catalogs,
+      catalogs: {
+        ...this.state.catalogs,
+        spells: this.state.catalogs.spells.map(sanitizeSpellForPlayer),
+        feats: this.state.catalogs.feats.map(sanitizeFeatForPlayer),
+        featureOptions: this.state.catalogs.featureOptions.map(sanitizeFeatureOptionForPlayer),
+        classFeatures: this.state.catalogs.classFeatures.map(sanitizeClassFeatureForPlayer),
+        subclassFeatures: this.state.catalogs.subclassFeatures.map(sanitizeSubclassFeatureForPlayer),
+      },
       accounts: this.state.accounts,
       currentAccount,
       myCharacters,
@@ -1999,8 +2098,762 @@ export class GameStore {
       return { changed: true };
     }
 
+    if (msg.type === 'player:updateSpellSelections') {
+      const player = this.state.players.find((p) => p.id === msg.playerId);
+      if (!player) return { changed: false };
+      const profile = getHeroSpellcastingProfile(player);
+      const sc = normalizePlayerSpellcasting(player.spellcasting);
+      const unlocked = Boolean(sc.dmUnlockedPreparation);
+      const spellMap = new Map(this.state.catalogs.spells.map((s) => [s.id, s]));
+      const allowedLists = new Set(profile.allowedListClassIds);
+      const maxCircle = Math.max(
+        profile.maxSlotCircle,
+        profile.mysticArcanumCircles.length > 0 ? Math.max(...profile.mysticArcanumCircles) : 0
+      );
+
+      if (profile.requiresSpellbook && !unlocked && (Array.isArray(msg.spellbookIds) || Array.isArray(msg.preparedSpellIds))) {
+        if (!hasHeroSpellbookInInventory(player.inventory)) {
+          return {
+            changed: false,
+            error: 'В инвентаре отсутствует Книга заклинаний (3 фнт.). Попросите ДМ выдать её.',
+          };
+        }
+      }
+
+      if (Array.isArray(msg.cantripIds)) {
+        const nextCantrips = Array.from(new Set(msg.cantripIds)).filter((id) => {
+          const sp = spellMap.get(id);
+          if (!sp || sp.level !== 0) return false;
+          return unlocked || sp.classIds.some((cid) => allowedLists.has(cid));
+        });
+        if (!unlocked && nextCantrips.length > profile.cantripsLimit) {
+          return {
+            changed: false,
+            error: `Превышен лимит заговоров (${nextCantrips.length}/${profile.cantripsLimit}).`,
+          };
+        }
+        sc.cantripIds = nextCantrips;
+      }
+
+      if (Array.isArray(msg.spellbookIds)) {
+        const nextBook = Array.from(new Set(msg.spellbookIds)).filter((id) => {
+          const sp = spellMap.get(id);
+          if (!sp || sp.level < 1 || sp.level > 9) return false;
+          if (unlocked) return true;
+          return sp.level <= Math.max(1, maxCircle) && sp.classIds.some((cid) => allowedLists.has(cid));
+        });
+        sc.spellbookIds = nextBook;
+        sc.preparedSpellIds = sc.preparedSpellIds.filter((id) => nextBook.includes(id));
+      }
+
+      if (Array.isArray(msg.preparedSpellIds)) {
+        const alwaysSet = new Set(
+          resolveAlwaysPreparedSpells(player, this.state.catalogs).map((e) => e.spellId)
+        );
+        const bookSet = new Set(sc.spellbookIds);
+        const nextPrepared = Array.from(new Set(msg.preparedSpellIds)).filter((id) => {
+          if (alwaysSet.has(id)) return false;
+          const sp = spellMap.get(id);
+          if (!sp || sp.level < 1 || sp.level > 9) return false;
+          if (unlocked) return true;
+          if (sp.level > maxCircle) return false;
+          if (profile.requiresSpellbook) return bookSet.has(id);
+          return sp.classIds.some((cid) => allowedLists.has(cid));
+        });
+
+        if (!unlocked && nextPrepared.length > profile.preparedLimit) {
+          return {
+            changed: false,
+            error: `Превышен лимит подготовленных заклинаний (${nextPrepared.length}/${profile.preparedLimit}).`,
+          };
+        }
+
+        if (!unlocked) {
+          const prevSet = new Set(sc.preparedSpellIds);
+          const removedCount = sc.preparedSpellIds.filter((id) => !nextPrepared.includes(id)).length;
+          if (removedCount > 0) {
+            const swapMode = sc.preparationSwapMode ?? 'full';
+            if (swapMode === 'none') {
+              return {
+                changed: false,
+                error: `Замена подготовленных заклинаний сейчас недоступна (${profile.swapRuleDescription}).`,
+              };
+            }
+            if (swapMode === 'one') {
+              const remaining = typeof sc.preparationSwapsRemaining === 'number' ? sc.preparationSwapsRemaining : 1;
+              if (removedCount > remaining) {
+                return {
+                  changed: false,
+                  error: `Можно заменить не более ${remaining} заклинания до следующего отдыха/уровня.`,
+                };
+              }
+              sc.preparationSwapsRemaining = Math.max(0, remaining - removedCount);
+              if (sc.preparationSwapsRemaining === 0) {
+                sc.preparationSwapMode = 'none';
+              }
+            }
+          } else if (sc.preparedSpellIds.length === 0 && prevSet.size === 0) {
+            // Initial selection always allowed
+          }
+        }
+        sc.preparedSpellIds = nextPrepared;
+      }
+
+      player.spellcasting = sc;
+      this.bumpVersion();
+      this.scheduleSave();
+      return { changed: true };
+    }
+
+    if (msg.type === 'dm:updatePlayerSpellcasting') {
+      const player = this.state.players.find((p) => p.id === msg.playerId);
+      if (!player) return { changed: false };
+      const cur = normalizePlayerSpellcasting(player.spellcasting);
+      player.spellcasting = normalizePlayerSpellcasting({
+        ...cur,
+        ...msg.patch,
+      });
+      this.bumpVersion();
+      this.scheduleSave();
+      return { changed: true };
+    }
+
+    if (msg.type === 'dm:grantMissingSpellComponents') {
+      const player = this.state.players.find((p) => p.id === msg.playerId);
+      const spell = this.state.catalogs.spells.find((s) => s.id === msg.spellId);
+      if (!player || !spell) return { changed: false };
+      const checks = checkSpellMaterialComponents(spell, player.inventory);
+      const missing = checks.filter((c) => !c.satisfied);
+      if (missing.length === 0) return { changed: false };
+
+      for (const entry of missing) {
+        const comp = entry.component;
+        player.inventory.unshift({
+          id: makeId('item'),
+          name: comp.name,
+          quantity: 1,
+          category: 'gear',
+          gearKind: 'material_component',
+          description: `Материальный компонент для заклинания «${spell.name}».`,
+          equipped: false,
+          weight: '0 фнт.',
+          price: typeof comp.costGp === 'number' && comp.costGp > 0 ? `${comp.costGp} зм` : '',
+          costGp: comp.costGp ?? null,
+          consumedOnCast: Boolean(comp.consumed),
+        });
+      }
+      this.syncPlayerEncumbrance(player);
+      this.bumpVersion();
+      this.scheduleSave();
+      return { changed: true };
+    }
+
+    if (msg.type === 'dm:castSpell') {
+      const player = this.state.players.find((p) => p.id === msg.playerId);
+      const spell = this.state.catalogs.spells.find((s) => s.id === msg.spellId);
+      if (!player || !spell) return { changed: false };
+
+      const profile = getHeroSpellcastingProfile(player);
+      const sc = normalizePlayerSpellcasting(player.spellcasting);
+      const handsUsage = computeEquippedHandsUsage(player.inventory, this.state.catalogs);
+      const freeHands = Math.max(0, 2 - handsUsage.usedHands);
+      const unprofArmor = findUnproficientEquippedArmor(player, this.state.catalogs);
+      const isInCombat =
+        this.state.scene.mode === 'combat' || Boolean(this.state.scene.activeTurnTokenId);
+
+      const evalResult = evaluateSpellCast(player, spell, this.state.catalogs, {
+        freeHands,
+        wearingUnproficientArmor: Boolean(unprofArmor),
+        unproficientArmorName: unprofArmor?.name ?? null,
+        isInCombat,
+      });
+
+      const asRitual = Boolean(msg.asRitual);
+      const force = Boolean(msg.force);
+
+      if (!force) {
+        if (asRitual) {
+          if (!evalResult.canCastAsRitual) {
+            return {
+              changed: false,
+              error: evalResult.blockers[0] || `Невозможно сотворить «${spell.name}» как ритуал.`,
+            };
+          }
+        } else if (!evalResult.canCastWithSlotOrFree) {
+          return {
+            changed: false,
+            error: evalResult.blockers[0] || `Невозможно сотворить «${spell.name}».`,
+          };
+        }
+      }
+
+      let castSlotLevel = spell.level;
+      let spentSlot = false;
+      let castModeLabel = spell.level === 0 ? 'заговор' : `${spell.level}-й круг`;
+
+      if (spell.level > 0 && !asRitual) {
+        if (msg.usePactSlot && profile.isPactMagic && profile.pactSlotLevel >= spell.level) {
+          const spentPact = sc.spentPactSlots ?? 0;
+          if (!force && spentPact >= profile.pactSlotsMax) {
+            return { changed: false, error: 'Нет доступных ячеек Магии договора.' };
+          }
+          sc.spentPactSlots = Math.min(profile.pactSlotsMax, spentPact + 1);
+          castSlotLevel = profile.pactSlotLevel;
+          spentSlot = true;
+          castModeLabel = `ячейка договора (${castSlotLevel}-й ур.)`;
+        } else if (
+          profile.mysticArcanumCircles.includes(spell.level) &&
+          (!msg.slotLevel || msg.slotLevel === spell.level) &&
+          !(profile.maxSlotsByLevel[spell.level] > 0)
+        ) {
+          const spentArc = new Set(sc.spentArcanumLevels ?? []);
+          if (!force && spentArc.has(spell.level)) {
+            return { changed: false, error: `Таинственный арканум ${spell.level}-го круга уже потрачен.` };
+          }
+          spentArc.add(spell.level);
+          sc.spentArcanumLevels = Array.from(spentArc).sort((a, b) => a - b);
+          castSlotLevel = spell.level;
+          castModeLabel = `Таинственный арканум (${spell.level}-й круг)`;
+        } else {
+          const reqLevel =
+            typeof msg.slotLevel === 'number' && Number.isFinite(msg.slotLevel)
+              ? clamp(Math.round(msg.slotLevel), spell.level, 9)
+              : evalResult.availableSlotLevels[0] ?? spell.level;
+          const maxForCircle = profile.maxSlotsByLevel[reqLevel] ?? 0;
+          const spentForCircle = sc.spentSlotsByLevel[reqLevel] ?? 0;
+          if (!force && spentForCircle >= maxForCircle) {
+            return { changed: false, error: `Нет свободных ячеек ${reqLevel}-го круга.` };
+          }
+          if (maxForCircle > 0) {
+            sc.spentSlotsByLevel = {
+              ...sc.spentSlotsByLevel,
+              [reqLevel]: Math.min(maxForCircle, spentForCircle + 1),
+            };
+          }
+          castSlotLevel = reqLevel;
+          spentSlot = true;
+          castModeLabel =
+            reqLevel > spell.level
+              ? `ячейка ${reqLevel}-го круга (усиление с ${spell.level}-го)`
+              : `ячейка ${reqLevel}-го круга`;
+        }
+      } else if (asRitual) {
+        castModeLabel = 'ритуал (+10 мин)';
+      }
+
+      // Consume any matched consumable M components
+      for (const mc of evalResult.materialChecks) {
+        if (mc.component.consumed && mc.satisfied && mc.matchedItemId) {
+          const item = player.inventory.find((i) => i.id === mc.matchedItemId);
+          if (item) {
+            if (item.quantity <= 1) {
+              player.inventory = player.inventory.filter((i) => i.id !== item.id);
+            } else {
+              item.quantity -= 1;
+            }
+          }
+        }
+      }
+
+      // Update concentration
+      if (spell.concentration) {
+        sc.activeConcentration = {
+          spellId: spell.id,
+          spellName: spell.name,
+          slotLevel: castSlotLevel,
+          startedAt: Date.now(),
+          durationText: spell.durationText,
+        };
+        sc.pendingConcentrationCheck = null;
+      }
+
+      if (spentSlot && isInCombat) {
+        sc.slotSpellCastThisTurn = true;
+      }
+
+      if (asRitual && msg.advanceClockForRitual) {
+        this.advanceGameClockMinutes(10);
+      }
+
+      player.spellcasting = sc;
+      this.syncPlayerEncumbrance(player);
+
+      // Public log WITHOUT enemy saving throw details!
+      this.appendEvent({
+        scope: 'public',
+        title: `${player.name}: «${spell.name}»`,
+        message: `${player.name} сотворяет «${spell.name}» (${castModeLabel}${spell.concentration ? ', концентрация' : ''}${force ? ', принудительно ДМ' : ''}).`,
+        tone: 'neutral',
+      });
+
+      this.bumpVersion();
+      this.scheduleSave();
+      return { changed: true };
+    }
+
+    if (msg.type === 'dm:resolveConcentration') {
+      const player = this.state.players.find((p) => p.id === msg.playerId);
+      if (!player) return { changed: false };
+      const sc = normalizePlayerSpellcasting(player.spellcasting);
+      if (!sc.activeConcentration && !sc.pendingConcentrationCheck) return { changed: false };
+      const spellName = sc.activeConcentration?.spellName || sc.pendingConcentrationCheck?.spellName || 'заклинание';
+      if (msg.outcome === 'drop') {
+        sc.activeConcentration = null;
+        sc.pendingConcentrationCheck = null;
+        this.appendEvent({
+          scope: 'public',
+          title: `Концентрация потеряна: ${player.name}`,
+          message: `${player.name} теряет концентрацию на «${spellName}».`,
+          tone: 'danger',
+        });
+      } else {
+        sc.pendingConcentrationCheck = null;
+      }
+      player.spellcasting = sc;
+      this.bumpVersion();
+      this.scheduleSave();
+      return { changed: true };
+    }
+
+    if (msg.type === 'dm:setSpellSlotSpent') {
+      const player = this.state.players.find((p) => p.id === msg.playerId);
+      if (!player) return { changed: false };
+      const profile = getHeroSpellcastingProfile(player);
+      const sc = normalizePlayerSpellcasting(player.spellcasting);
+      if (msg.isPact) {
+        sc.spentPactSlots = clamp(Math.round(Number(msg.spent) || 0), 0, Math.max(0, profile.pactSlotsMax));
+      } else {
+        const lvl = clamp(Math.round(Number(msg.level) || 1), 1, 9);
+        const max = profile.maxSlotsByLevel[lvl] ?? 0;
+        sc.spentSlotsByLevel = {
+          ...sc.spentSlotsByLevel,
+          [lvl]: clamp(Math.round(Number(msg.spent) || 0), 0, max),
+        };
+      }
+      player.spellcasting = sc;
+      this.bumpVersion();
+      this.scheduleSave();
+      return { changed: true };
+    }
+
+    if (msg.type === 'dm:applyArcaneRecovery') {
+      const player = this.state.players.find((p) => p.id === msg.playerId);
+      if (!player) return { changed: false };
+      const profile = getHeroSpellcastingProfile(player);
+      if (!profile.hasArcaneRecovery) {
+        return { changed: false, error: 'Магическое восстановление доступно только Волшебнику.' };
+      }
+      const sc = normalizePlayerSpellcasting(player.spellcasting);
+      if (sc.arcaneRecoveryUsed) {
+        return { changed: false, error: 'Магическое восстановление уже использовано после Долгого отдыха.' };
+      }
+      let totalLevels = 0;
+      const nextSpent = { ...sc.spentSlotsByLevel };
+      for (const [k, rawCount] of Object.entries(msg.recoverByLevel || {})) {
+        const lvl = Number(k);
+        const count = Math.max(0, Math.floor(Number(rawCount) || 0));
+        if (count === 0) continue;
+        if (!Number.isInteger(lvl) || lvl < 1 || lvl > 5) {
+          return { changed: false, error: 'Восстанавливать можно только ячейки 1–5 кругов.' };
+        }
+        const curSpent = nextSpent[lvl] ?? 0;
+        if (count > curSpent) {
+          return { changed: false, error: `У героя нет ${count} потраченных ячеек ${lvl}-го круга.` };
+        }
+        totalLevels += lvl * count;
+        nextSpent[lvl] = curSpent - count;
+      }
+      if (totalLevels <= 0) {
+        return { changed: false, error: 'Выберите хотя бы одну ячейку для восстановления.' };
+      }
+      if (totalLevels > profile.arcaneRecoveryBudget) {
+        return {
+          changed: false,
+          error: `Сумма уровней ячеек (${totalLevels}) превышает лимит (${profile.arcaneRecoveryBudget}).`,
+        };
+      }
+      sc.spentSlotsByLevel = nextSpent;
+      sc.arcaneRecoveryUsed = true;
+      player.spellcasting = sc;
+      this.appendEvent({
+        scope: 'public',
+        title: `Магическое восстановление: ${player.name}`,
+        message: `${player.name} восстанавливает ячейки заклинаний (суммарно ${totalLevels} ур.).`,
+        tone: 'neutral',
+      });
+      this.bumpVersion();
+      this.scheduleSave();
+      return { changed: true };
+    }
+
+    if (msg.type === 'dm:triggerRest') {
+      const targets =
+        !msg.playerId || msg.playerId === 'all'
+          ? this.state.players
+          : this.state.players.filter((p) => p.id === msg.playerId);
+      if (targets.length === 0) return { changed: false };
+
+      for (const player of targets) {
+        const profile = getHeroSpellcastingProfile(player);
+        const sc = normalizePlayerSpellcasting(player.spellcasting);
+        if (msg.restType === 'short') {
+          if (profile.isPactMagic) {
+            sc.spentPactSlots = 0;
+          }
+          sc.slotSpellCastThisTurn = false;
+        } else {
+          sc.spentSlotsByLevel = {};
+          sc.spentPactSlots = 0;
+          sc.spentArcanumLevels = [];
+          sc.arcaneRecoveryUsed = false;
+          sc.pendingConcentrationCheck = null;
+          sc.slotSpellCastThisTurn = false;
+          sc.preparationSwapMode = profile.longRestSwapRule;
+          sc.preparationSwapsRemaining = profile.longRestSwapRule === 'one' ? 1 : null;
+          if (player.deathSaves?.status !== 'dead') {
+            player.hp = player.maxHp;
+            if (player.deathSaves && player.deathSaves.status !== 'none') {
+              this.applyHeroReviveFromZeroHp(player);
+            }
+          }
+        }
+        player.spellcasting = sc;
+        player.featureState = applyRestToFeatureState(player, msg.restType);
+        if (msg.restType === 'long') {
+          player.conditions = (player.conditions ?? []).filter(
+            (c) => c.trim().toLowerCase() !== 'ярость'
+          );
+        }
+        player.ac = computePlayerAc(player, this.state.catalogs);
+      }
+
+      if (msg.advanceClock) {
+        this.advanceGameClockMinutes(msg.restType === 'short' ? 60 : 480);
+      }
+
+      const who =
+        !msg.playerId || msg.playerId === 'all'
+          ? 'Вся группа'
+          : targets[0].name;
+      this.appendEvent({
+        scope: 'public',
+        title: msg.restType === 'short' ? 'Короткий отдых' : 'Долгий отдых',
+        message:
+          msg.restType === 'short'
+            ? `${who}: завершён Короткий отдых${msg.advanceClock ? ' (+1 час)' : ''}.`
+            : `${who}: завершён Долгий отдых${msg.advanceClock ? ' (+8 часов)' : ''}. Восстановлены хиты и ячейки заклинаний.`,
+        tone: 'reward',
+      });
+
+      this.syncActiveLocationView();
+      this.bumpVersion();
+      this.scheduleSave();
+      return { changed: true };
+    }
+
+    if (msg.type === 'player:updateFeatureChoices') {
+      const player = this.state.players.find((p) => p.id === msg.playerId);
+      if (!player) return { changed: false, error: 'Персонаж не найден.' };
+      const fs = normalizePlayerFeatureState(player.featureState);
+      const reqs = getHeroFeatureChoiceRequirements(player);
+      const unlocked = Boolean(fs.dmUnlockedChoices);
+
+      const validateSwap = (
+        groupKey: string,
+        prevIds: string[],
+        nextIds: string[],
+        maxCount: number
+      ): { ok: true; nextAllowance?: 'none' | 'one' | 'full' } | { ok: false; error: string } => {
+        if (nextIds.length > maxCount) {
+          return { ok: false, error: `Превышен лимит выбора (${maxCount}).` };
+        }
+        const nextSet = new Set(nextIds);
+        const removedCount = prevIds.filter((id) => !nextSet.has(id)).length;
+        if (removedCount === 0 || unlocked) {
+          return { ok: true };
+        }
+        const allowance = fs.swapAllowance?.[groupKey] ?? 'none';
+        if (allowance === 'full') return { ok: true };
+        if (allowance === 'one' && removedCount <= 1) {
+          return { ok: true, nextAllowance: 'none' };
+        }
+        return {
+          ok: false,
+          error: 'Замена уже выбранных опций доступна после отдыха/повышения уровня или с разрешения ДМ.',
+        };
+      };
+
+      if (Array.isArray(msg.fightingStyleIds)) {
+        const spec = reqs.find((r) => r.groupKey === 'fighting_style');
+        const limit = spec?.limit ?? 0;
+        const validStyleIds = new Set(
+          this.state.catalogs.feats.filter((f) => f.category === 'fighting_style').map((f) => f.id)
+        );
+        const deduped = Array.from(new Set(msg.fightingStyleIds.filter((id) => validStyleIds.has(id))));
+        const check = validateSwap('fighting_style', fs.fightingStyleIds, deduped, limit);
+        if (!check.ok) return { changed: false, error: check.error };
+        fs.fightingStyleIds = deduped;
+        if (check.nextAllowance) {
+          fs.swapAllowance = { ...(fs.swapAllowance ?? {}), fighting_style: check.nextAllowance };
+        }
+      }
+
+      if (Array.isArray(msg.weaponMasteryIds)) {
+        const spec = reqs.find((r) => r.groupKey === 'weapon_mastery');
+        const limit = spec?.limit ?? 0;
+        const validWeaponIds = new Set(this.state.catalogs.weapons.map((w) => w.id));
+        const deduped = Array.from(new Set(msg.weaponMasteryIds.filter((id) => validWeaponIds.has(id))));
+        const check = validateSwap('weapon_mastery', fs.weaponMasteryIds, deduped, limit);
+        if (!check.ok) return { changed: false, error: check.error };
+        fs.weaponMasteryIds = deduped;
+        if (check.nextAllowance) {
+          fs.swapAllowance = { ...(fs.swapAllowance ?? {}), weapon_mastery: check.nextAllowance };
+        }
+      }
+
+      if (typeof msg.groupKey === 'string' && Array.isArray(msg.optionIds)) {
+        const spec = reqs.find((r) => r.groupKey === msg.groupKey);
+        if (!spec) return { changed: false, error: 'Неизвестная группа выбора умений.' };
+        const optsById = new Map(this.state.catalogs.featureOptions.map((o) => [o.id, o]));
+        const deduped: string[] = [];
+        for (const id of Array.from(new Set(msg.optionIds))) {
+          const opt = optsById.get(id);
+          if (!opt) continue;
+          if (!unlocked && typeof opt.minLevel === 'number' && opt.minLevel > player.level) {
+            return {
+              changed: false,
+              error: `Опция «${opt.name}» требует минимум ${opt.minLevel}-й уровень.`,
+            };
+          }
+          deduped.push(id);
+        }
+        const prev = fs.selectedOptionsByGroup[msg.groupKey] ?? [];
+        const check = validateSwap(msg.groupKey, prev, deduped, spec.limit);
+        if (!check.ok) return { changed: false, error: check.error };
+        fs.selectedOptionsByGroup[msg.groupKey] = deduped;
+        if (check.nextAllowance) {
+          fs.swapAllowance = { ...(fs.swapAllowance ?? {}), [msg.groupKey]: check.nextAllowance };
+        }
+        if (msg.groupKey === 'artificer_plans') {
+          const allowed = new Set(deduped);
+          fs.activeReplicaIds = (fs.activeReplicaIds ?? []).filter((id) => allowed.has(id));
+        }
+      }
+
+      if (Array.isArray(msg.activeReplicaIds)) {
+        const spec = reqs.find((r) => r.groupKey === 'artificer_plans');
+        const activeLimit = spec?.activeSubLimit ?? 0;
+        const known = new Set(fs.selectedOptionsByGroup['artificer_plans'] ?? []);
+        const deduped = Array.from(new Set(msg.activeReplicaIds.filter((id) => known.has(id))));
+        if (deduped.length > activeLimit) {
+          return { changed: false, error: `Превышен лимит активных реплик (${activeLimit}).` };
+        }
+        fs.activeReplicaIds = deduped;
+      }
+
+      player.featureState = fs;
+      player.ac = computePlayerAc(player, this.state.catalogs);
+      this.syncActiveLocationView();
+      this.bumpVersion();
+      this.scheduleSave();
+      return { changed: true };
+    }
+
+    if (msg.type === 'dm:updatePlayerFeatureState') {
+      const player = this.state.players.find((p) => p.id === msg.playerId);
+      if (!player) return { changed: false, error: 'Персонаж не найден.' };
+      const prev = normalizePlayerFeatureState(player.featureState);
+      const next = normalizePlayerFeatureState({
+        ...prev,
+        ...msg.patch,
+        selectedOptionsByGroup: msg.patch.selectedOptionsByGroup
+          ? { ...prev.selectedOptionsByGroup, ...msg.patch.selectedOptionsByGroup }
+          : prev.selectedOptionsByGroup,
+        spentResources: msg.patch.spentResources
+          ? { ...prev.spentResources, ...msg.patch.spentResources }
+          : prev.spentResources,
+        activeToggles: msg.patch.activeToggles
+          ? { ...prev.activeToggles, ...msg.patch.activeToggles }
+          : prev.activeToggles,
+        swapAllowance: msg.patch.swapAllowance
+          ? { ...prev.swapAllowance, ...msg.patch.swapAllowance }
+          : prev.swapAllowance,
+      });
+      player.featureState = next;
+      player.ac = computePlayerAc(player, this.state.catalogs);
+      this.syncActiveLocationView();
+      this.bumpVersion();
+      this.scheduleSave();
+      return { changed: true };
+    }
+
+    if (msg.type === 'dm:useFeature') {
+      const player = this.state.players.find((p) => p.id === msg.playerId);
+      if (!player) return { changed: false, error: 'Персонаж не найден.' };
+      const fs = normalizePlayerFeatureState(player.featureState);
+      const cost = Math.max(1, Math.floor(Number(msg.cost) || 1));
+
+      let spentSummary = '';
+      if (msg.resourceKey) {
+        const tracked = getHeroTrackedResources(player);
+        const res = tracked.find((r) => r.key === msg.resourceKey);
+        if (res) {
+          const prevSpent = Math.max(0, Math.floor(Number(fs.spentResources[res.key]) || 0));
+          const remaining = Math.max(0, res.max - prevSpent);
+          if (!msg.force && remaining < cost) {
+            return {
+              changed: false,
+              error: `Недостаточно ресурса «${res.name}» (${remaining}/${res.max}).`,
+            };
+          }
+          const nextSpent = clamp(prevSpent + cost, 0, res.max);
+          fs.spentResources[res.key] = nextSpent;
+          spentSummary = ` (${res.name}: ${res.max - nextSpent}/${res.max})`;
+        }
+      }
+
+      if (msg.toggleKey) {
+        fs.activeToggles[msg.toggleKey] = true;
+        if (msg.toggleKey === 'rage') {
+          const hasRageCond = (player.conditions ?? []).some(
+            (c) => c.trim().toLowerCase() === 'ярость'
+          );
+          if (!hasRageCond) {
+            player.conditions = [...(player.conditions ?? []), 'Ярость'];
+          }
+          if (player.spellcasting?.activeConcentration) {
+            player.spellcasting = {
+              ...normalizePlayerSpellcasting(player.spellcasting),
+              activeConcentration: null,
+              pendingConcentrationCheck: null,
+            };
+          }
+        }
+      }
+
+      player.featureState = fs;
+      player.ac = computePlayerAc(player, this.state.catalogs);
+
+      const featLabel =
+        (msg.featureName || '').trim() ||
+        this.state.catalogs.classFeatures.find((f) => f.id === msg.featureId)?.name ||
+        this.state.catalogs.subclassFeatures.find((f) => f.id === msg.featureId)?.name ||
+        this.state.catalogs.featureOptions.find((o) => o.id === msg.featureId)?.name ||
+        'Умение';
+      const notePart = msg.note?.trim() ? ` — ${msg.note.trim()}` : '';
+
+      this.appendEvent({
+        scope: 'public',
+        title: `${player.name}: ${featLabel}`,
+        message: `${player.name} применяет умение «${featLabel}»${spentSummary}${notePart}.`,
+        tone: 'neutral',
+      });
+
+      this.syncActiveLocationView();
+      this.bumpVersion();
+      this.scheduleSave();
+      return { changed: true };
+    }
+
+    if (msg.type === 'dm:setFeatureResourceSpent') {
+      const player = this.state.players.find((p) => p.id === msg.playerId);
+      if (!player) return { changed: false, error: 'Персонаж не найден.' };
+      const fs = normalizePlayerFeatureState(player.featureState);
+      const res = getHeroTrackedResources(player).find((r) => r.key === msg.resourceKey);
+      const maxVal = res ? res.max : 999;
+      fs.spentResources[msg.resourceKey] = clamp(Math.floor(Number(msg.spent) || 0), 0, maxVal);
+      player.featureState = fs;
+      this.syncActiveLocationView();
+      this.bumpVersion();
+      this.scheduleSave();
+      return { changed: true };
+    }
+
+    if (msg.type === 'dm:toggleFeatureState') {
+      const player = this.state.players.find((p) => p.id === msg.playerId);
+      if (!player) return { changed: false, error: 'Персонаж не найден.' };
+      const fs = normalizePlayerFeatureState(player.featureState);
+      const active = Boolean(msg.active);
+      fs.activeToggles[msg.toggleKey] = active;
+      if (msg.toggleKey === 'rage') {
+        if (active) {
+          if (!(player.conditions ?? []).some((c) => c.trim().toLowerCase() === 'ярость')) {
+            player.conditions = [...(player.conditions ?? []), 'Ярость'];
+          }
+          if (player.spellcasting?.activeConcentration) {
+            player.spellcasting = {
+              ...normalizePlayerSpellcasting(player.spellcasting),
+              activeConcentration: null,
+              pendingConcentrationCheck: null,
+            };
+          }
+        } else {
+          player.conditions = (player.conditions ?? []).filter(
+            (c) => c.trim().toLowerCase() !== 'ярость'
+          );
+        }
+      }
+      player.featureState = fs;
+      player.ac = computePlayerAc(player, this.state.catalogs);
+      this.syncActiveLocationView();
+      this.bumpVersion();
+      this.scheduleSave();
+      return { changed: true };
+    }
+
     const changed = this.applyActionInternal(msg);
     return { changed };
+  }
+
+  private ensureWizardSpellbook(player: PlayerCharacter): void {
+    if (player.classId !== 'wizard') return;
+    if (hasHeroSpellbookInInventory(player.inventory)) return;
+    const bookRef =
+      this.state.catalogs.gearItems.find((g) => g.id === SPELLBOOK_GEAR_ID) ??
+      DEFAULT_SPELLCASTING_GEAR_ITEMS.find((g) => g.id === SPELLBOOK_GEAR_ID);
+    player.inventory.push({
+      id: makeId('item'),
+      name: bookRef?.name || 'Книга заклинаний',
+      quantity: 1,
+      category: 'gear',
+      gearKind: 'spellbook',
+      catalogItemId: bookRef?.id || SPELLBOOK_GEAR_ID,
+      description:
+        bookRef?.description ||
+        'Кожаный том на 100 чистых страниц весом 3 фунта. Необходим волшебнику для подготовки заклинаний и сотворения ритуалов из книги.',
+      equipped: false,
+      weight: bookRef?.weight || '3 фнт.',
+      price: bookRef?.price || '50 зм',
+    });
+    this.syncPlayerEncumbrance(player);
+  }
+
+  private advanceGameClockMinutes(deltaMinutes: number): void {
+    const now = Date.now();
+    const currentTotal = computeCurrentGameMinutes(this.state.gameClock, now);
+    const nextTotal = Math.max(0, currentTotal + deltaMinutes);
+    this.state.gameClock = {
+      ...this.state.gameClock,
+      anchorGameMinutes: nextTotal,
+      anchorRealMs: now,
+    };
+  }
+
+  private shouldDropConcentrationFromConditions(conditions: string[]): boolean {
+    return conditions.some((c) => {
+      const low = c.trim().toLowerCase();
+      return (
+        low.includes('недееспособ') ||
+        low.includes('бессознат') ||
+        low.includes('парализ') ||
+        low.includes('окаменев') ||
+        low.includes('ошеломл') ||
+        low.includes('умирающ') ||
+        low.includes('мёртв') ||
+        low.includes('мертв') ||
+        low.includes('ярост')
+      );
+    });
   }
 
   private applyActionInternal(msg: ClientMessage): boolean {
@@ -2634,9 +3487,12 @@ export class GameStore {
             new Set(this.state.catalogs.visions.map((v) => v.id))
           ),
           inventory: [],
+          spellcasting: normalizePlayerSpellcasting(undefined),
+          featureState: normalizePlayerFeatureState(undefined),
           privateNote: (req.draft.privateNote || '').trim(),
         };
 
+        this.ensureWizardSpellbook(newPlayer);
         this.state.players.push(newPlayer);
         this.state.creationRequests = this.state.creationRequests.filter((r) => r.id !== req.id);
         this.syncActiveLocationView();
@@ -2958,7 +3814,10 @@ export class GameStore {
                 : [],
             privateNote: '',
             inventory: [],
+            spellcasting: normalizePlayerSpellcasting(undefined),
+            featureState: normalizePlayerFeatureState(undefined),
           };
+          this.ensureWizardSpellbook(newPlayer);
           this.state.players.push(newPlayer);
         }
         this.syncActiveLocationView();
@@ -3012,6 +3871,9 @@ export class GameStore {
               const retained = player.proficiencyIds.filter((id) => !prevDefaults.has(id));
               player.proficiencyIds = Array.from(new Set([...nextDefaults, ...retained]));
             }
+            if (msg.classId === 'wizard') {
+              this.ensureWizardSpellbook(player);
+            }
           }
         }
         if (typeof msg.backgroundId === 'string') {
@@ -3057,6 +3919,22 @@ export class GameStore {
           if (player.level < 3) {
             player.subclassId = undefined;
           }
+          // Unlock spell preparation swap when hero levels up
+          if (player.level > prevLevel) {
+            const prof = getHeroSpellcastingProfile(player);
+            if (prof.isSpellcaster && prof.levelUpSwapRule !== 'none') {
+              const sc = normalizePlayerSpellcasting(player.spellcasting);
+              if (prof.levelUpSwapRule === 'full') {
+                sc.preparationSwapMode = 'full';
+                sc.preparationSwapsRemaining = null;
+              } else if (sc.preparationSwapMode !== 'full') {
+                sc.preparationSwapMode = 'one';
+                sc.preparationSwapsRemaining = Math.max(1, sc.preparationSwapsRemaining ?? 0);
+              }
+              player.spellcasting = sc;
+            }
+            player.featureState = applyLevelUpToFeatureState(player);
+          }
         }
         if ('subclassId' in msg) {
           const reqSub = typeof msg.subclassId === 'string' ? msg.subclassId.trim() : '';
@@ -3091,6 +3969,25 @@ export class GameStore {
           ) {
             this.applyHeroReviveFromZeroHp(player);
           }
+          // Concentration check / auto-drop on HP decrease
+          if (player.hp < prevHp && player.spellcasting?.activeConcentration) {
+            const sc = normalizePlayerSpellcasting(player.spellcasting);
+            const active = sc.activeConcentration!;
+            if (player.hp === 0) {
+              sc.activeConcentration = null;
+              sc.pendingConcentrationCheck = null;
+            } else {
+              const dmg = prevHp - player.hp;
+              sc.pendingConcentrationCheck = {
+                spellId: active.spellId,
+                spellName: active.spellName,
+                damage: dmg,
+                dc: computeConcentrationDc(dmg),
+                createdAt: Date.now(),
+              };
+            }
+            player.spellcasting = sc;
+          }
         }
         if (typeof msg.tempHp === 'number') {
           player.tempHp = Math.max(0, Math.round(msg.tempHp));
@@ -3120,6 +4017,15 @@ export class GameStore {
             player.exhaustionLevel = 1;
           } else if (!hasExhaustion) {
             player.exhaustionLevel = undefined;
+          }
+          if (
+            player.spellcasting?.activeConcentration &&
+            this.shouldDropConcentrationFromConditions(msg.conditions)
+          ) {
+            const sc = normalizePlayerSpellcasting(player.spellcasting);
+            sc.activeConcentration = null;
+            sc.pendingConcentrationCheck = null;
+            player.spellcasting = sc;
           }
         }
         if (typeof msg.privateNote === 'string') {
@@ -3345,10 +4251,24 @@ export class GameStore {
       }
 
       case 'dm:setScene': {
+        const prevTurnTokenId = this.state.scene.activeTurnTokenId;
         this.state.scene = {
           ...this.state.scene,
           ...msg.patch,
         };
+        if (
+          'activeTurnTokenId' in msg.patch &&
+          msg.patch.activeTurnTokenId !== prevTurnTokenId
+        ) {
+          for (const p of this.state.players) {
+            if (p.spellcasting?.slotSpellCastThisTurn) {
+              p.spellcasting = {
+                ...normalizePlayerSpellcasting(p.spellcasting),
+                slotSpellCastThisTurn: false,
+              };
+            }
+          }
+        }
         if (typeof msg.patch.locationName === 'string' && msg.patch.locationName.trim()) {
           const activeLoc = this.getLocationById(this.state.activeLocationId);
           activeLoc.name = msg.patch.locationName.trim();
@@ -4008,12 +4928,112 @@ export class GameStore {
         } else if (msg.catalog === 'feats') {
           const cleanName = msg.item.name.trim();
           if (!cleanName) return false;
+          const validCategories: FeatCategory[] = [
+            'origin',
+            'general',
+            'fighting_style',
+            'epic_boon',
+            'dragonmark',
+            'dark_gift',
+          ];
+          const category: FeatCategory =
+            msg.item.category && validCategories.includes(msg.item.category)
+              ? msg.item.category
+              : 'general';
+          const rawDesc = (msg.item.description || '').trim();
+          const dmDesc = (msg.item.dmDescription || '').trim() || undefined;
+          const playerDesc =
+            (msg.item.playerDescription || '').trim() ||
+            (dmDesc ? buildPlayerSafeFeatureText(dmDesc) : undefined);
+          const list = this.state.catalogs.feats;
+          const existing = msg.item.id ? list.find((x) => x.id === msg.item.id) : undefined;
           const normalized = {
+            ...existing,
             id: msg.item.id || makeId('feat'),
             name: cleanName,
-            description: (msg.item.description || '').trim(),
+            nameEn: (msg.item.nameEn || '').trim() || existing?.nameEn,
+            category,
+            sourceName: (msg.item.sourceName || '').trim() || existing?.sourceName,
+            prerequisite: (msg.item.prerequisite || '').trim() || undefined,
+            minLevel:
+              typeof msg.item.minLevel === 'number' && Number.isFinite(msg.item.minLevel)
+                ? clamp(Math.floor(msg.item.minLevel), 1, 20)
+                : undefined,
+            repeatable:
+              typeof msg.item.repeatable === 'boolean'
+                ? msg.item.repeatable
+                : existing?.repeatable,
+            description: rawDesc,
+            dmDescription: dmDesc,
+            playerDescription: playerDesc,
+            saveAbilityId: (msg.item.saveAbilityId || '').trim() || undefined,
+            automatedSummary:
+              msg.item.automatedSummary !== undefined
+                ? msg.item.automatedSummary
+                : existing?.automatedSummary ?? AUTOMATED_FEAT_SUMMARIES[msg.item.id || ''],
           };
-          const list = this.state.catalogs.feats;
+          const idx = list.findIndex((x) => x.id === normalized.id);
+          if (idx >= 0) list[idx] = normalized;
+          else list.push(normalized);
+        } else if (msg.catalog === 'featureOptions') {
+          const cleanName = (msg.item.name || '').trim();
+          if (!cleanName) return false;
+          const validKinds: FeatureOptionKind[] = [
+            'invocation',
+            'metamagic',
+            'maneuver',
+            'artificer_plan',
+            'class_choice',
+            'cunning_strike',
+            'brutal_strike',
+          ];
+          const kind: FeatureOptionKind =
+            msg.item.kind && validKinds.includes(msg.item.kind) ? msg.item.kind : 'class_choice';
+          const validActionTypes: FeatureActionType[] = [
+            'action',
+            'bonus',
+            'reaction',
+            'passive',
+            'special',
+            'free',
+          ];
+          const rawDesc = (msg.item.description || '').trim();
+          const dmDesc = (msg.item.dmDescription || '').trim() || undefined;
+          const playerDesc =
+            (msg.item.playerDescription || '').trim() ||
+            buildPlayerSafeFeatureText(dmDesc || rawDesc);
+          const list = this.state.catalogs.featureOptions;
+          const existing = msg.item.id ? list.find((x) => x.id === msg.item.id) : undefined;
+          const normalized = {
+            ...existing,
+            id: msg.item.id || makeId('fopt'),
+            kind,
+            classId: (msg.item.classId || '').trim() || undefined,
+            subclassId: (msg.item.subclassId || '').trim() || undefined,
+            groupKey: (msg.item.groupKey || '').trim() || undefined,
+            name: cleanName,
+            nameEn: (msg.item.nameEn || '').trim() || undefined,
+            sourceName: (msg.item.sourceName || '').trim() || undefined,
+            minLevel:
+              typeof msg.item.minLevel === 'number' && Number.isFinite(msg.item.minLevel)
+                ? clamp(Math.floor(msg.item.minLevel), 1, 20)
+                : undefined,
+            prerequisite: (msg.item.prerequisite || '').trim() || undefined,
+            resourceKey: (msg.item.resourceKey || '').trim() || undefined,
+            resourceCost:
+              typeof msg.item.resourceCost === 'number' && Number.isFinite(msg.item.resourceCost)
+                ? Math.max(0, Math.floor(msg.item.resourceCost))
+                : undefined,
+            resourceCostLabel: (msg.item.resourceCostLabel || '').trim() || undefined,
+            actionType:
+              msg.item.actionType && validActionTypes.includes(msg.item.actionType)
+                ? msg.item.actionType
+                : undefined,
+            saveAbilityId: (msg.item.saveAbilityId || '').trim() || undefined,
+            description: rawDesc,
+            dmDescription: dmDesc,
+            playerDescription: playerDesc,
+          };
           const idx = list.findIndex((x) => x.id === normalized.id);
           if (idx >= 0) list[idx] = normalized;
           else list.push(normalized);
@@ -4126,10 +5146,34 @@ export class GameStore {
         } else if (msg.catalog === 'gearItems') {
           const cleanName = msg.item.name.trim();
           if (!cleanName) return false;
-          const kind =
-            msg.item.kind === 'ammunition' || msg.item.kind === 'container'
-              ? msg.item.kind
-              : ('equipment' as const);
+          const validKinds: GearItemKind[] = [
+            'ammunition',
+            'container',
+            'spellbook',
+            'spellcasting_focus',
+            'material_component',
+            'equipment',
+          ];
+          const kind: GearItemKind = validKinds.includes(msg.item.kind)
+            ? msg.item.kind
+            : 'equipment';
+          const validFocusTypes: SpellcastingFocusType[] = [
+            'arcane',
+            'holy_symbol',
+            'druidic',
+            'instrument',
+            'artisan_tools',
+          ];
+          const focusType: SpellcastingFocusType | null =
+            kind === 'spellcasting_focus' &&
+            msg.item.focusType &&
+            validFocusTypes.includes(msg.item.focusType)
+              ? msg.item.focusType
+              : null;
+          const costGp =
+            typeof msg.item.costGp === 'number' && Number.isFinite(msg.item.costGp) && msg.item.costGp > 0
+              ? msg.item.costGp
+              : null;
           const normalized = {
             id: msg.item.id || makeId('gear'),
             name: cleanName,
@@ -4152,12 +5196,142 @@ export class GameStore {
                 : undefined,
             storedAmmoId:
               kind === 'container' && msg.item.storedAmmoId ? String(msg.item.storedAmmoId) : null,
+            focusType,
+            costGp: kind === 'material_component' ? costGp : undefined,
+            consumedOnCast:
+              kind === 'material_component' ? Boolean(msg.item.consumedOnCast) : undefined,
             description: (msg.item.description || '').trim(),
           };
           const list = this.state.catalogs.gearItems;
           const idx = list.findIndex((x) => x.id === normalized.id);
           if (idx >= 0) list[idx] = normalized;
           else list.push(normalized);
+        } else if (msg.catalog === 'spells') {
+          const cleanName = (msg.item.name || '').trim();
+          if (!cleanName) return false;
+          const id = msg.item.id || makeId('spell');
+          const dmDescription = (msg.item.dmDescription || '').trim();
+          const rawPlayerDesc = (msg.item.playerDescription || '').trim();
+          const playerDescription = rawPlayerDesc || buildPlayerSafeSpellDescription(dmDescription);
+          const validCastKinds: SpellCastingTimeKind[] = [
+            'action',
+            'bonus',
+            'reaction',
+            'minute',
+            'hour',
+            'special',
+          ];
+          const validRangeKinds: SpellRangeKind[] = [
+            'self',
+            'touch',
+            'feet',
+            'mile',
+            'sight',
+            'unlimited',
+            'special',
+          ];
+          const validAoeShapes: SpellAoeShape[] = [
+            'sphere',
+            'cone',
+            'cube',
+            'line',
+            'cylinder',
+            'emanation',
+          ];
+          const validResKinds: SpellResolutionKind[] = [
+            'none',
+            'melee_attack',
+            'ranged_attack',
+            'save',
+          ];
+          const normalized: SpellRef = {
+            id,
+            sourceUrl: (msg.item.sourceUrl || '').trim() || undefined,
+            sourceName: (msg.item.sourceName || '').trim() || undefined,
+            name: cleanName,
+            nameEn: (msg.item.nameEn || '').trim() || undefined,
+            level: clamp(Math.round(Number(msg.item.level) || 0), 0, 9),
+            school: (msg.item.school || 'Воплощение').trim(),
+            castingTimeKind: validCastKinds.includes(msg.item.castingTimeKind)
+              ? msg.item.castingTimeKind
+              : 'action',
+            castingTimeText: (msg.item.castingTimeText || 'Действие').trim(),
+            ritual: Boolean(msg.item.ritual),
+            rangeKind: validRangeKinds.includes(msg.item.rangeKind)
+              ? msg.item.rangeKind
+              : 'feet',
+            rangeFt:
+              typeof msg.item.rangeFt === 'number' && Number.isFinite(msg.item.rangeFt)
+                ? Math.max(0, Math.round(msg.item.rangeFt))
+                : null,
+            rangeText: (msg.item.rangeText || '').trim() || 'На себя',
+            aoeShape:
+              msg.item.aoeShape && validAoeShapes.includes(msg.item.aoeShape)
+                ? msg.item.aoeShape
+                : null,
+            aoeSizeFt:
+              msg.item.aoeShape &&
+              typeof msg.item.aoeSizeFt === 'number' &&
+              Number.isFinite(msg.item.aoeSizeFt) &&
+              msg.item.aoeSizeFt > 0
+                ? Math.round(msg.item.aoeSizeFt)
+                : null,
+            aoeWidthFt:
+              msg.item.aoeShape === 'line' &&
+              typeof msg.item.aoeWidthFt === 'number' &&
+              Number.isFinite(msg.item.aoeWidthFt) &&
+              msg.item.aoeWidthFt > 0
+                ? Math.round(msg.item.aoeWidthFt)
+                : null,
+            componentV: Boolean(msg.item.componentV),
+            componentS: Boolean(msg.item.componentS),
+            componentM: Boolean(msg.item.componentM),
+            materialText: msg.item.componentM ? (msg.item.materialText || '').trim() || undefined : undefined,
+            materialComponents:
+              msg.item.componentM && Array.isArray(msg.item.materialComponents)
+                ? msg.item.materialComponents
+                    .filter((mc) => mc && typeof mc.name === 'string' && mc.name.trim())
+                    .map((mc, i) => ({
+                      id: mc.id || `${id}-mat-${i + 1}`,
+                      name: mc.name.trim(),
+                      costGp:
+                        typeof mc.costGp === 'number' && Number.isFinite(mc.costGp) && mc.costGp > 0
+                          ? mc.costGp
+                          : null,
+                      consumed: Boolean(mc.consumed),
+                    }))
+                : undefined,
+            durationText: (msg.item.durationText || 'Мгновенная').trim(),
+            concentration: Boolean(msg.item.concentration),
+            classIds: Array.isArray(msg.item.classIds)
+              ? Array.from(new Set(msg.item.classIds.filter(Boolean)))
+              : [],
+            subclassIds: Array.isArray(msg.item.subclassIds)
+              ? Array.from(new Set(msg.item.subclassIds.filter(Boolean)))
+              : undefined,
+            subclassLabels: Array.isArray(msg.item.subclassLabels)
+              ? msg.item.subclassLabels.filter(Boolean)
+              : undefined,
+            resolutionKind: validResKinds.includes(msg.item.resolutionKind)
+              ? msg.item.resolutionKind
+              : 'none',
+            saveAbilityId: msg.item.saveAbilityId ? String(msg.item.saveAbilityId) : null,
+            damageDice: (msg.item.damageDice || '').trim() || undefined,
+            damageType: (msg.item.damageType || '').trim() || undefined,
+            isHealing: Boolean(msg.item.isHealing) || undefined,
+            upcastText: (msg.item.upcastText || '').trim() || undefined,
+            upcastDicePerSlot: (msg.item.upcastDicePerSlot || '').trim() || undefined,
+            cantripScalingText: (msg.item.cantripScalingText || '').trim() || undefined,
+            playerDescription,
+            dmDescription,
+          };
+          const list = this.state.catalogs.spells;
+          const idx = list.findIndex((x) => x.id === normalized.id);
+          if (idx >= 0) list[idx] = normalized;
+          else list.push(normalized);
+          list.sort((a, b) =>
+            a.level !== b.level ? a.level - b.level : a.name.localeCompare(b.name, 'ru')
+          );
         } else if (msg.catalog === 'weapons') {
           const cleanName = msg.item.name.trim();
           if (!cleanName) return false;
@@ -4522,6 +5696,24 @@ export class GameStore {
           this.state.catalogs.subclassFeatures = this.state.catalogs.subclassFeatures.filter(
             (f) => f.subclassId !== msg.itemId
           );
+        } else if (key === 'spells') {
+          for (const p of this.state.players) {
+            if (!p.spellcasting) continue;
+            const sc = normalizePlayerSpellcasting(p.spellcasting);
+            sc.cantripIds = sc.cantripIds.filter((id) => id !== msg.itemId);
+            sc.spellbookIds = sc.spellbookIds.filter((id) => id !== msg.itemId);
+            sc.preparedSpellIds = sc.preparedSpellIds.filter((id) => id !== msg.itemId);
+            sc.extraAlwaysPreparedIds = (sc.extraAlwaysPreparedIds ?? []).filter(
+              (id) => id !== msg.itemId
+            );
+            if (sc.activeConcentration?.spellId === msg.itemId) {
+              sc.activeConcentration = null;
+            }
+            if (sc.pendingConcentrationCheck?.spellId === msg.itemId) {
+              sc.pendingConcentrationCheck = null;
+            }
+            p.spellcasting = sc;
+          }
         } else if (key === 'backgrounds') {
           const fallbackBg = this.state.catalogs.backgrounds[0]?.id ?? '';
           for (const p of this.state.players) {
@@ -4535,6 +5727,26 @@ export class GameStore {
             if (Array.isArray(p.featIds)) {
               p.featIds = p.featIds.filter((id) => id !== msg.itemId);
             }
+            if (p.featureState) {
+              const fs = normalizePlayerFeatureState(p.featureState);
+              fs.fightingStyleIds = fs.fightingStyleIds.filter((id) => id !== msg.itemId);
+              fs.asiChoices = (fs.asiChoices ?? []).map((c) =>
+                c.featId === msg.itemId ? { ...c, featId: undefined } : c
+              );
+              p.featureState = fs;
+            }
+          }
+        } else if (key === 'featureOptions') {
+          for (const p of this.state.players) {
+            if (!p.featureState) continue;
+            const fs = normalizePlayerFeatureState(p.featureState);
+            for (const gKey of Object.keys(fs.selectedOptionsByGroup)) {
+              fs.selectedOptionsByGroup[gKey] = fs.selectedOptionsByGroup[gKey].filter(
+                (id) => id !== msg.itemId
+              );
+            }
+            fs.activeReplicaIds = (fs.activeReplicaIds ?? []).filter((id) => id !== msg.itemId);
+            p.featureState = fs;
           }
         } else if (key === 'species') {
           const fallbackSp = this.state.catalogs.species[0]?.id ?? '';
