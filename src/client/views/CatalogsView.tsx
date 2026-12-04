@@ -1497,6 +1497,7 @@ export function CatalogsView({ onNavigate }: CatalogsViewProps) {
                 spells={catalogs.spells ?? []}
                 classes={catalogs.classes}
                 abilities={catalogs.abilities}
+                disabledSources={dmState.disabledSpellSources ?? []}
                 send={send}
               />
             ) : activeSection === 'featureOptions' ? (

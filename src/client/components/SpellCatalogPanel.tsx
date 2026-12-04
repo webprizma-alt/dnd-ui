@@ -14,6 +14,8 @@ import {
   buildPlayerSafeSpellDescription,
   formatSpellAoeShort,
   formatSpellComponentsShort,
+  getNormalizedSpellSource,
+  isSpellSourceEnabled,
   SPELL_AOE_LABELS,
   SPELL_CASTING_TIME_LABELS,
   SPELL_SCHOOLS,
@@ -34,6 +36,7 @@ interface SpellCatalogPanelProps {
   spells: SpellRef[];
   classes: ClassRef[];
   abilities: AbilityRef[];
+  disabledSources?: string[];
   send: (msg: ClientMessage) => void;
 }
 
@@ -81,6 +84,7 @@ export function SpellCatalogPanel({
   spells,
   classes,
   abilities,
+  disabledSources = [],
   send,
 }: SpellCatalogPanelProps) {
   const [search, setSearch] = useState('');
@@ -100,13 +104,47 @@ export function SpellCatalogPanel({
   const classMap = useMemo(() => new Map(classes.map((c) => [c.id, c])), [classes]);
   const abilityMap = useMemo(() => new Map(abilities.map((a) => [a.id, a])), [abilities]);
 
-  const sources = useMemo(() => {
-    const set = new Set<string>();
+  const disabledSet = useMemo(() => new Set(disabledSources), [disabledSources]);
+
+  const sourceEntries = useMemo(() => {
+    const counts = new Map<string, number>();
     for (const s of spells) {
-      if (s.sourceName) set.add(s.sourceName);
+      const key = getNormalizedSpellSource(s);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'ru'));
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => {
+        if (a.name === "Player's Handbook 2024") return -1;
+        if (b.name === "Player's Handbook 2024") return 1;
+        return b.count - a.count || a.name.localeCompare(b.name, 'ru');
+      });
   }, [spells]);
+
+  const sources = useMemo(() => sourceEntries.map((e) => e.name), [sourceEntries]);
+
+  const enabledSpellCount = useMemo(
+    () => spells.filter((s) => isSpellSourceEnabled(s, disabledSources)).length,
+    [spells, disabledSources]
+  );
+
+  const toggleSourceEnabled = (sourceName: string) => {
+    const next = new Set(disabledSources);
+    if (next.has(sourceName)) next.delete(sourceName);
+    else next.add(sourceName);
+    send({ type: 'dm:setDisabledSpellSources', disabledSources: Array.from(next) });
+  };
+
+  const setOnlyPhb2024 = () => {
+    const next = sourceEntries
+      .map((e) => e.name)
+      .filter((name) => name !== "Player's Handbook 2024");
+    send({ type: 'dm:setDisabledSpellSources', disabledSources: next });
+  };
+
+  const enableAllSources = () => {
+    send({ type: 'dm:setDisabledSpellSources', disabledSources: [] });
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -114,7 +152,7 @@ export function SpellCatalogPanel({
       if (levelFilter !== 'all' && sp.level !== Number(levelFilter)) return false;
       if (schoolFilter !== 'all' && sp.school !== schoolFilter) return false;
       if (classFilter !== 'all' && !sp.classIds.includes(classFilter)) return false;
-      if (sourceFilter !== 'all' && (sp.sourceName || '') !== sourceFilter) return false;
+      if (sourceFilter !== 'all' && getNormalizedSpellSource(sp) !== sourceFilter) return false;
       if (onlyConc && !sp.concentration) return false;
       if (onlyRitual && !sp.ritual) return false;
       if (onlyCompM && !sp.componentM) return false;
@@ -202,6 +240,74 @@ export function SpellCatalogPanel({
 
   return (
     <div className="space-y-4">
+      {/* Source Availability Controls */}
+      <div className="p-4 rounded-xl bg-[#131A26] border border-slate-800 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold text-slate-200">
+              Доступные источники заклинаний в игре
+            </h3>
+            <p className="text-[11px] text-slate-400">
+              Отключённые источники скрыты у всех игроков и недоступны для выбора и сотворения · активно{' '}
+              <span className="text-amber-300 font-mono">{enabledSpellCount}</span> из{' '}
+              <span className="font-mono">{spells.length}</span>
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {sourceEntries.some((e) => e.name === "Player's Handbook 2024") && (
+              <button
+                type="button"
+                onClick={setOnlyPhb2024}
+                className="px-2.5 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 hover:border-amber-500/60 text-[11px] text-amber-300 font-medium transition-colors"
+              >
+                Только PHB 2024
+              </button>
+            )}
+            {disabledSources.length > 0 && (
+              <button
+                type="button"
+                onClick={enableAllSources}
+                className="px-2.5 py-1.5 rounded-lg bg-[#0B0F17] border border-slate-700 hover:border-emerald-500/60 text-[11px] text-emerald-300 font-medium transition-colors"
+              >
+                Включить все
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {sourceEntries.map((entry) => {
+            const isDisabled = disabledSet.has(entry.name);
+            return (
+              <button
+                key={entry.name}
+                type="button"
+                onClick={() => toggleSourceEnabled(entry.name)}
+                aria-pressed={!isDisabled}
+                className={`px-3 py-1.5 rounded-lg border text-xs inline-flex items-center gap-2 transition-colors ${
+                  isDisabled
+                    ? 'bg-[#0B0F17]/70 border-slate-800 text-slate-500 line-through hover:border-slate-700'
+                    : 'bg-emerald-500/10 border-emerald-500/40 text-slate-100 hover:bg-emerald-500/15'
+                }`}
+              >
+                <span
+                  className={`w-3.5 h-3.5 rounded flex items-center justify-center border shrink-0 ${
+                    isDisabled
+                      ? 'border-slate-700 bg-slate-900'
+                      : 'border-emerald-400 bg-emerald-500 text-slate-950'
+                  }`}
+                >
+                  {!isDisabled && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                </span>
+                <span>{entry.name}</span>
+                <span className="text-[11px] font-mono opacity-75 no-underline">
+                  ({entry.count})
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Toolbar & Filters */}
       <div className="p-4 rounded-xl bg-[#131A26] border border-slate-800 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -851,6 +957,7 @@ export function SpellCatalogPanel({
               .map((cid) => classMap.get(cid)?.name)
               .filter(Boolean)
               .join(', ');
+            const isSourceDisabled = !isSpellSourceEnabled(sp, disabledSources);
             const metaParts = [
               sp.level === 0 ? 'Заговор' : `${sp.level}-й круг`,
               sp.school,
@@ -860,10 +967,16 @@ export function SpellCatalogPanel({
               formatSpellComponentsShort(sp),
               sp.concentration ? 'Концентрация' : null,
               sp.ritual ? 'Ритуал' : null,
+              isSourceDisabled ? 'источник отключён' : null,
             ].filter(Boolean);
 
             return (
-              <div key={sp.id} className="p-3 hover:bg-slate-800/30 transition-colors">
+              <div
+                key={sp.id}
+                className={`p-3 hover:bg-slate-800/30 transition-colors ${
+                  isSourceDisabled ? 'opacity-55' : ''
+                }`}
+              >
                 <div className="flex items-start justify-between gap-3">
                   <button
                     type="button"
@@ -871,7 +984,13 @@ export function SpellCatalogPanel({
                     className="flex-1 text-left min-w-0"
                   >
                     <div className="flex items-baseline gap-2 flex-wrap">
-                      <span className="text-sm font-semibold text-slate-100">{sp.name}</span>
+                      <span
+                        className={`text-sm font-semibold ${
+                          isSourceDisabled ? 'text-slate-400 line-through' : 'text-slate-100'
+                        }`}
+                      >
+                        {sp.name}
+                      </span>
                       {sp.nameEn && (
                         <span className="text-xs text-slate-500">{sp.nameEn}</span>
                       )}
@@ -883,6 +1002,9 @@ export function SpellCatalogPanel({
                       )}
                       {saveAb && (
                         <span className="text-[11px] text-rose-300">Спас. {saveAb}</span>
+                      )}
+                      {isSourceDisabled && (
+                        <span className="text-[11px] text-rose-400">Отключён</span>
                       )}
                     </div>
                     <div className="text-xs text-slate-400 mt-0.5 leading-snug">

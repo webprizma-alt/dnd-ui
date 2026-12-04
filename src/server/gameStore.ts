@@ -49,6 +49,7 @@ import {
   evaluateSpellCast,
   getHeroSpellcastingProfile,
   hasHeroSpellbookInInventory,
+  isSpellSourceEnabled,
   normalizePlayerSpellcasting,
   resolveAlwaysPreparedSpells,
   sanitizeSpellForPlayer,
@@ -1359,6 +1360,16 @@ export class GameStore {
       accounts,
       creationRequests,
       catalogs,
+      disabledSpellSources: Array.isArray(parsed.disabledSpellSources)
+        ? Array.from(
+            new Set(
+              parsed.disabledSpellSources
+                .filter((s): s is string => typeof s === 'string')
+                .map((s) => s.trim())
+                .filter(Boolean)
+            )
+          )
+        : [],
       locations,
       activeLocationId: activeLoc.id,
       gameClock,
@@ -1577,7 +1588,9 @@ export class GameStore {
       tvDisplay: this.state.tvDisplay,
       catalogs: {
         ...this.state.catalogs,
-        spells: this.state.catalogs.spells.map(sanitizeSpellForPlayer),
+        spells: this.state.catalogs.spells
+          .filter((sp) => isSpellSourceEnabled(sp, this.state.disabledSpellSources))
+          .map(sanitizeSpellForPlayer),
         feats: this.state.catalogs.feats.map(sanitizeFeatForPlayer),
         featureOptions: this.state.catalogs.featureOptions.map(sanitizeFeatureOptionForPlayer),
         classFeatures: this.state.catalogs.classFeatures.map(sanitizeClassFeatureForPlayer),
@@ -2104,7 +2117,11 @@ export class GameStore {
       const profile = getHeroSpellcastingProfile(player);
       const sc = normalizePlayerSpellcasting(player.spellcasting);
       const unlocked = Boolean(sc.dmUnlockedPreparation);
-      const spellMap = new Map(this.state.catalogs.spells.map((s) => [s.id, s]));
+      const spellMap = new Map(
+        this.state.catalogs.spells
+          .filter((s) => isSpellSourceEnabled(s, this.state.disabledSpellSources))
+          .map((s) => [s.id, s])
+      );
       const allowedLists = new Set(profile.allowedListClassIds);
       const maxCircle = Math.max(
         profile.maxSlotCircle,
@@ -2248,10 +2265,33 @@ export class GameStore {
       return { changed: true };
     }
 
+    if (msg.type === 'dm:setDisabledSpellSources') {
+      const normalized = Array.isArray(msg.disabledSources)
+        ? Array.from(
+            new Set(
+              msg.disabledSources
+                .filter((s): s is string => typeof s === 'string')
+                .map((s) => s.trim())
+                .filter(Boolean)
+            )
+          )
+        : [];
+      this.state.disabledSpellSources = normalized;
+      this.bumpVersion();
+      this.scheduleSave();
+      return { changed: true };
+    }
+
     if (msg.type === 'dm:castSpell') {
       const player = this.state.players.find((p) => p.id === msg.playerId);
       const spell = this.state.catalogs.spells.find((s) => s.id === msg.spellId);
       if (!player || !spell) return { changed: false };
+      if (!msg.force && !isSpellSourceEnabled(spell, this.state.disabledSpellSources)) {
+        return {
+          changed: false,
+          error: `Заклинание «${spell.name}» недоступно: источник «${spell.sourceName || 'Без источника'}» отключён.`,
+        };
+      }
 
       const profile = getHeroSpellcastingProfile(player);
       const sc = normalizePlayerSpellcasting(player.spellcasting);

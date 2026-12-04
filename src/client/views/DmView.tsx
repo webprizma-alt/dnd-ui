@@ -103,6 +103,7 @@ import type {
 } from '../../shared/types';
 import {
   formatSpellAoeShort,
+  isSpellSourceEnabled,
   normalizePlayerSpellcasting,
   resolveAlwaysPreparedSpells,
 } from '../../shared/spellcastingRules';
@@ -2666,7 +2667,12 @@ export function DmView({ onNavigate }: DmViewProps) {
                     {playerSubTab === 'magic' && (
                       <DmMagicPanel
                         player={selectedPlayer}
-                        catalogs={catalogs}
+                        catalogs={{
+                          ...catalogs,
+                          spells: (catalogs.spells ?? []).filter((sp) =>
+                            isSpellSourceEnabled(sp, dmState.disabledSpellSources)
+                          ),
+                        }}
                         isInCombat={
                           dmState.scene.mode === 'combat' ||
                           Boolean(dmState.scene.activeTurnTokenId)

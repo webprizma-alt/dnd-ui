@@ -1384,3 +1384,19 @@ export function formatSpellAoeShort(
   }
   return `${label} ${spell.aoeSizeFt} фт.`;
 }
+
+export const EMPTY_SPELL_SOURCE_LABEL = 'Без источника';
+
+export function getNormalizedSpellSource(spell: Pick<SpellRef, 'sourceName'>): string {
+  const trimmed = (spell.sourceName || '').trim();
+  return trimmed || EMPTY_SPELL_SOURCE_LABEL;
+}
+
+export function isSpellSourceEnabled(
+  spell: Pick<SpellRef, 'sourceName'>,
+  disabledSources?: readonly string[]
+): boolean {
+  if (!disabledSources || disabledSources.length === 0) return true;
+  const key = getNormalizedSpellSource(spell);
+  return !disabledSources.includes(key);
+}

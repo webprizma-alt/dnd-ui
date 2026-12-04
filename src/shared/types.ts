@@ -846,6 +846,8 @@ export interface FullGameState {
   accounts: UserAccount[];
   creationRequests: CharacterCreationRequest[];
   catalogs: GameCatalogs;
+  /** Spell sourceName values disabled by DM (unavailable to players and in combat/magic panels) */
+  disabledSpellSources?: string[];
   locations: GameLocation[];
   activeLocationId: string;
   gameClock: GameClockState;
@@ -1185,6 +1187,10 @@ export type ClientMessage =
       playerId: string;
       toggleKey: string;
       active: boolean;
+    }
+  | {
+      type: 'dm:setDisabledSpellSources';
+      disabledSources: string[];
     };
 
 export type ServerMessage =

@@ -166,6 +166,51 @@ export const DEFAULT_CONDITIONS: ConditionRef[] = [
       'Пока у вас есть состояние Отравленный, на вас действует следующий эффект:\n\nВлияние на атаки и проверки характеристик. Вы совершаете с Помехой броски атаки и проверки характеристик.',
   },
   {
+    id: 'charmed',
+    name: 'Очарованный',
+    automationKey: 'charmed',
+    automatedSummary:
+      'Пометка в бою: не можете атаковать очаровавшего или нацеливать на него вредоносные эффекты; у него Преимущество на социальные проверки против вас.',
+    description:
+      'Пока у вас есть состояние Очарованный, на вас действуют следующие эффекты:\n\nНе может причинить вред очаровавшему. Вы не можете атаковать очаровавшего вас или выбирать его целью для вредоносных умений или магических эффектов.\n\nСоциальное преимущество. Очаровавший вас совершает с Преимуществом все проверки характеристик, связанные с социальным взаимодействием с вами.',
+  },
+  {
+    id: 'stunned',
+    name: 'Ошеломлённый',
+    automationKey: 'stunned',
+    automatedSummary:
+      'Недееспособный (без действий, реакций и концентрации) · Помеха на Инициативу · Автопровал спасбросков СИЛ/ЛОВ · Атаки по цели с Преимуществом.',
+    description:
+      'Пока у вас есть состояние Ошеломлённый, на вас действуют следующие эффекты:\n\nНедееспособный. Вы получаете состояние Недееспособный (не можете совершать действия, Бонусные действия, Реакции и поддерживать Концентрацию).\n\nВлияние на спасброски. Вы автоматически проваливаете спасброски Силы и Ловкости.\n\nВлияние на атаки. Броски атаки по вам совершаются с Преимуществом.',
+  },
+  {
+    id: 'paralyzed',
+    name: 'Парализованный',
+    automationKey: 'paralyzed',
+    automatedSummary:
+      'Скорость = 0 фт. · Недееспособный · Помеха на Инициативу · Автопровал спасбросков СИЛ/ЛОВ · Атаки по цели с Преимуществом · Автокрит в 5 фт.',
+    description:
+      'Пока у вас есть состояние Парализованный, на вас действуют следующие эффекты:\n\nНедееспособный. Вы получаете состояние Недееспособный (не можете совершать действия, Бонусные действия, Реакции и поддерживать Концентрацию).\n\nСкорость 0. Ваша Скорость равна 0 и не может быть увеличена.\n\nВлияние на спасброски. Вы автоматически проваливаете спасброски Силы и Ловкости.\n\nВлияние на атаки. Броски атаки по вам совершаются с Преимуществом.\n\nАвтоматические критические попадания. Любой бросок атаки, попадающий по вам, является Критическим попаданием, если атакующий находится в пределах 5 футов от вас.',
+  },
+  {
+    id: 'grappled',
+    name: 'Схваченный',
+    automationKey: 'grappled',
+    automatedSummary:
+      'Скорость = 0 фт. · Помеха на атаки по всем целям, кроме схватившего существа.',
+    description:
+      'Пока у вас есть состояние Схваченный, на вас действуют следующие эффекты:\n\nСкорость 0. Ваша Скорость равна 0 и не может быть увеличена.\n\nВлияние на атаки. Вы совершаете с Помехой броски атаки по любым целям, кроме схватившего вас существа.\n\nПеремещение. Схватившее вас существо может тащить или нести вас, когда перемещается, но каждый фут перемещения стоит ему 1 дополнительный фут, если только вы не Крошечный или ваш размер не меньше его на две или более категории.',
+  },
+  {
+    id: 'bloodied',
+    name: 'Окровавленный',
+    automationKey: 'bloodied',
+    automatedSummary:
+      'Ориентир PHB 2024: текущие Хиты ≤ половины максимума (используется рядом умений, черт и заклинаний).',
+    description:
+      'Существо считается Окровавленным, пока его текущее количество Хитов не превышает половины его максимума Хитов (округляя вниз). Ряд классовых умений, черт, заклинаний и особенностей монстров срабатывают или усиливаются против Окровавленных целей.',
+  },
+  {
     id: 'encumbered',
     name: 'Слегка перегружен',
     automationKey: 'encumbered',
@@ -1370,6 +1415,11 @@ function normalizeConditionKey(name: string): string {
   if (lower.includes('опутан')) return 'restrained';
   if (lower.includes('ослепл')) return 'blinded';
   if (lower.includes('отравл')) return 'poisoned';
+  if (lower.includes('очаров')) return 'charmed';
+  if (lower.includes('ошеломл')) return 'stunned';
+  if (lower.includes('парализ')) return 'paralyzed';
+  if (lower.includes('схвачен')) return 'grappled';
+  if (lower.includes('окровавл')) return 'bloodied';
   if (lower.includes('максимальн') && lower.includes('лимит')) return 'over_carry_limit';
   if (lower.includes('сильно') && lower.includes('перегруж')) return 'heavily_encumbered';
   if (lower.includes('слегка') && lower.includes('перегруж')) return 'encumbered';
@@ -1391,13 +1441,16 @@ export function getActiveConditionEffects(
   const speedZeroSources: string[] = [];
   if (keys.has('unconscious')) speedZeroSources.push('Бессознательный');
   if (keys.has('petrified')) speedZeroSources.push('Окаменевший');
+  if (keys.has('paralyzed')) speedZeroSources.push('Парализованный');
   if (keys.has('restrained')) speedZeroSources.push('Опутанный');
+  if (keys.has('grappled')) speedZeroSources.push('Схваченный');
   if (keys.has('incapacitated')) speedZeroSources.push('Недееспособный');
   if (isDying && !keys.has('unconscious')) speedZeroSources.push('Умирающий');
 
   const unaware = keys.has('unconscious') || keys.has('petrified') || isDying;
   const blinded = unaware || keys.has('blinded');
-  const incapacitated = unaware || keys.has('incapacitated');
+  const incapacitated =
+    unaware || keys.has('incapacitated') || keys.has('paralyzed') || keys.has('stunned');
 
   const encumbranceTier: 'none' | 'light' | 'heavy' | 'max' = keys.has('over_carry_limit')
     ? 'max'
@@ -1437,7 +1490,11 @@ export function getActiveConditionEffects(
 
   const initiativeAdvantage = keys.has('invisible');
   const initiativeDisadvantage = incapacitated;
-  const autoFailStrDexSaves = keys.has('unconscious') || keys.has('petrified');
+  const autoFailStrDexSaves =
+    keys.has('unconscious') ||
+    keys.has('petrified') ||
+    keys.has('paralyzed') ||
+    keys.has('stunned');
   const dexSaveDisadvantage = keys.has('restrained') || strDexConDisadvantage;
 
   const combatCallouts: string[] = [];
@@ -1476,10 +1533,18 @@ export function getActiveConditionEffects(
   if (checkDisadvantage.length > 0) {
     combatCallouts.push(`Помеха на проверки характеристик (${checkDisadvantage.join(', ')})`);
   }
-  if (keys.has('unconscious')) {
+  if (keys.has('unconscious') || keys.has('paralyzed')) {
     combatCallouts.push('Атаки в пределах 5 фт. — автокрит; автопровал спасбросков СИЛ/ЛОВ');
   } else if (keys.has('petrified')) {
     combatCallouts.push('Сопротивление всему урону; автопровал спасбросков СИЛ/ЛОВ');
+  } else if (keys.has('stunned')) {
+    combatCallouts.push('Атаки по цели с Преимуществом; автопровал спасбросков СИЛ/ЛОВ');
+  }
+  if (keys.has('grappled')) {
+    combatCallouts.push('Схваченный: Помеха на атаки по целям кроме схватившего');
+  }
+  if (keys.has('charmed')) {
+    combatCallouts.push('Очарованный: не может атаковать очаровавшего');
   }
   if (keys.has('prone') && !keys.has('unconscious')) {
     combatCallouts.push('Атаки по цели в 5 фт. с Преимуществом, дальше 5 фт. — с Помехой');
