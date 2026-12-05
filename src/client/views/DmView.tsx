@@ -5587,6 +5587,36 @@ export function DmView({ onNavigate }: DmViewProps) {
                               </div>
                             </div>
 
+                            {/* Individual hero location transfer (preserves all other tokens' positions) */}
+                            {linkedPlayer && dmState.locations.length > 1 && (
+                              <div className="pt-1.5 border-t border-slate-800/70 flex items-center justify-between gap-2 text-[11px]">
+                                <span className="text-slate-400 flex items-center gap-1 shrink-0">
+                                  <MapPin className="w-3 h-3 text-amber-400" />
+                                  Экран:
+                                </span>
+                                <select
+                                  value={linkedPlayer.locationId}
+                                  onChange={(e) => {
+                                    const nextLocationId = e.target.value;
+                                    if (!nextLocationId || nextLocationId === linkedPlayer.locationId) return;
+                                    send({
+                                      type: 'dm:movePlayerToLocation',
+                                      playerId: linkedPlayer.id,
+                                      locationId: nextLocationId,
+                                    });
+                                  }}
+                                  className="min-w-0 flex-1 bg-slate-900 border border-slate-700 hover:border-slate-600 rounded px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-amber-500"
+                                  title="Перенести только этого персонажа на другой экран"
+                                >
+                                  {dmState.locations.map((loc) => (
+                                    <option key={loc.id} value={loc.id}>
+                                      {loc.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+
                             {/* Monster / Enemy HP tracker, Statuses & Stat-block actions */}
                             {tok.kind === 'enemy' && (typeof tokMaxHp === 'number' || linkedMonster) && (
                               <div className="pt-1.5 border-t border-slate-800/70 space-y-1.5">
@@ -5774,6 +5804,110 @@ export function DmView({ onNavigate }: DmViewProps) {
                     })()}
                   </div>
                 </div>
+
+                {/* Heroes stationed on other screens / locations */}
+                {(() => {
+                  const otherLocationPlayers = dmState.players.filter(
+                    (p) => p.locationId !== dmState.activeLocationId
+                  );
+                  if (otherLocationPlayers.length === 0) return null;
+                  return (
+                    <div className="pt-3 border-t border-slate-800 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                          <MapPin className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Герои на других экранах ({otherLocationPlayers.length})</span>
+                        </h4>
+                      </div>
+                      <div className="space-y-1.5">
+                        {otherLocationPlayers.map((p) => {
+                          const loc = dmState.locations.find((l) => l.id === p.locationId);
+                          const coordLabel =
+                            loc?.kind === 'city'
+                              ? `${p.posX.toFixed(1)}, ${p.posY.toFixed(1)}`
+                              : `${Math.round(p.posX) + 1}, ${Math.round(p.posY) + 1}`;
+                          return (
+                            <div
+                              key={p.id}
+                              className="p-2 rounded-lg bg-[#0B0F17] border border-slate-800 space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0 flex items-center gap-2">
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full shrink-0"
+                                    style={{ backgroundColor: p.color }}
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-medium text-slate-200 truncate">
+                                      {p.name}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 truncate">
+                                      {loc?.name ?? p.locationName ?? 'Без локации'} · ({coordLabel})
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      send({
+                                        type: 'dm:movePlayerToLocation',
+                                        playerId: p.id,
+                                        locationId: dmState.activeLocationId,
+                                      })
+                                    }
+                                    className="px-2 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-[10px] font-medium text-amber-300 transition-colors"
+                                    title="Перенести фишку на текущий экран"
+                                  >
+                                    Сюда
+                                  </button>
+                                  {loc && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        send({
+                                          type: 'dm:beginLocationTransition',
+                                          targetLocationId: loc.id,
+                                          moveParty: false,
+                                        })
+                                      }
+                                      className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] text-slate-300 transition-colors"
+                                      title="Переключить экран без перемещения других героев"
+                                    >
+                                      Открыть
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                              {dmState.locations.length > 1 && (
+                                <select
+                                  value={p.locationId}
+                                  onChange={(e) => {
+                                    const nextLocationId = e.target.value;
+                                    if (!nextLocationId || nextLocationId === p.locationId) return;
+                                    send({
+                                      type: 'dm:movePlayerToLocation',
+                                      playerId: p.id,
+                                      locationId: nextLocationId,
+                                    });
+                                  }}
+                                  className="w-full bg-slate-900 border border-slate-700 hover:border-slate-600 rounded px-2 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-amber-500"
+                                  title="Перенести этого героя на другой экран"
+                                >
+                                  {dmState.locations.map((l) => (
+                                    <option key={l.id} value={l.id}>
+                                      {l.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Reset Session */}
                 <div className="pt-3 border-t border-slate-800">

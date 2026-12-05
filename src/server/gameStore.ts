@@ -3268,6 +3268,19 @@ export class GameStore {
         const targetLoc = this.state.locations.find((l) => l.id === msg.locationId);
         if (!player || !targetLoc) return false;
 
+        if (player.locationId === targetLoc.id) {
+          if (typeof msg.locationNote === 'string') {
+            const nextNote = msg.locationNote.trim();
+            if (player.locationNote !== nextNote) {
+              player.locationNote = nextNote;
+              this.bumpVersion();
+              this.scheduleSave();
+              return true;
+            }
+          }
+          return false;
+        }
+
         const existingInTarget = this.state.players.filter(
           (p) => p.locationId === targetLoc.id && p.id !== player.id
         ).length;
