@@ -70,6 +70,7 @@ export const PlayerFeaturesPanel: React.FC<PlayerFeaturesPanelProps> = ({
 }) => {
   const [featureFilter, setFeatureFilter] = useState<FeatureFilter>('all');
   const [expandedFeatureId, setExpandedFeatureId] = useState<string | null>(null);
+  const [expandedWeaponId, setExpandedWeaponId] = useState<string | null>(null);
   const [openPickerKey, setOpenPickerKey] = useState<string | null>(null);
   const [pickerSearch, setPickerSearch] = useState('');
 
@@ -569,36 +570,143 @@ export const PlayerFeaturesPanel: React.FC<PlayerFeaturesPanelProps> = ({
 
                         {spec.kind === 'weapon_mastery' &&
                           catalogs.weapons
-                            .filter((w) => !q || w.name.toLowerCase().includes(q))
+                            .filter((w) => {
+                              if (!q) return true;
+                              const mName =
+                                catalogs.weaponMasteries.find((m) => m.id === w.masteryId)?.name ||
+                                w.mastery ||
+                                '';
+                              return (
+                                w.name.toLowerCase().includes(q) ||
+                                mName.toLowerCase().includes(q)
+                              );
+                            })
                             .map((w) => {
                               const selected = fs.weaponMasteryIds.includes(w.id);
                               const disabled = selected
                                 ? !canRemove
                                 : fs.weaponMasteryIds.length >= spec.limit;
-                              const masteryName =
-                                catalogs.weaponMasteries.find((m) => m.id === w.masteryId)?.name ||
-                                w.mastery;
+                              const masteryRef =
+                                (w.masteryId
+                                  ? catalogs.weaponMasteries.find((m) => m.id === w.masteryId)
+                                  : undefined) ??
+                                (w.mastery
+                                  ? catalogs.weaponMasteries.find(
+                                      (m) =>
+                                        m.name.trim().toLowerCase() ===
+                                        w.mastery.trim().toLowerCase()
+                                    )
+                                  : undefined);
+                              const masteryName = masteryRef?.name || w.mastery;
+                              const isExpanded = expandedWeaponId === w.id;
+                              const propRefs = (w.propertyIds ?? [])
+                                .map((pid) =>
+                                  catalogs.weaponProperties.find((p) => p.id === pid)
+                                )
+                                .filter((p): p is NonNullable<typeof p> => Boolean(p));
                               return (
-                                <button
+                                <div
                                   key={w.id}
-                                  type="button"
-                                  disabled={disabled}
-                                  onClick={() => toggleWeaponMastery(w.id, spec.limit)}
-                                  className={`w-full min-h-[44px] text-left rounded-lg border px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                                  className={`rounded-lg border overflow-hidden transition-colors ${
                                     selected
                                       ? 'bg-amber-500/15 border-amber-500/50 text-slate-100'
-                                      : 'bg-[#131A26] border-slate-800 text-slate-200 hover:border-slate-700'
-                                  } disabled:opacity-45`}
+                                      : 'bg-[#131A26] border-slate-800 text-slate-200'
+                                  }`}
                                 >
-                                  <div className="min-w-0">
-                                    <div className="text-xs font-semibold truncate">{w.name}</div>
-                                    <div className="text-[11px] text-slate-400">
-                                      {w.damage}
-                                      {masteryName ? ` · приём: ${masteryName}` : ''}
-                                    </div>
+                                  <div className="flex items-stretch">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedWeaponId(isExpanded ? null : w.id)
+                                      }
+                                      className="flex-1 min-h-[44px] pl-3 pr-2 py-2 flex items-center justify-between gap-2 text-left"
+                                    >
+                                      <div className="min-w-0">
+                                        <div className="text-xs font-semibold truncate">
+                                          {w.name}
+                                        </div>
+                                        <div className="text-[11px] text-slate-400">
+                                          {w.damage}
+                                          {masteryName ? (
+                                            <span className="text-amber-300/95">
+                                              {' '}
+                                              · приём: {masteryName}
+                                            </span>
+                                          ) : null}
+                                          {w.properties ? ` · ${w.properties}` : ''}
+                                        </div>
+                                      </div>
+                                      {isExpanded ? (
+                                        <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                                      ) : (
+                                        <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                                      )}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={disabled}
+                                      onClick={() => toggleWeaponMastery(w.id, spec.limit)}
+                                      aria-label={
+                                        selected ? 'Убрать оружие' : 'Выбрать оружие'
+                                      }
+                                      className="min-w-[44px] min-h-[44px] px-2.5 flex items-center justify-center shrink-0 disabled:opacity-35"
+                                    >
+                                      <span
+                                        className={`w-5 h-5 rounded border flex items-center justify-center ${
+                                          selected
+                                            ? 'bg-amber-500 border-amber-400 text-slate-950'
+                                            : 'border-slate-600'
+                                        }`}
+                                      >
+                                        {selected && <Check className="w-3.5 h-3.5" />}
+                                      </span>
+                                    </button>
                                   </div>
-                                  {selected && <Check className="w-4 h-4 text-amber-400 shrink-0" />}
-                                </button>
+                                  {isExpanded && (
+                                    <div className="px-3 pb-2.5 pt-2 border-t border-slate-800/70 bg-[#0B0F17]/60 space-y-1.5 text-[11px] leading-relaxed">
+                                      {masteryName && (
+                                        <div>
+                                          <span className="font-semibold text-amber-300">
+                                            Приём «{masteryName}»:
+                                          </span>{' '}
+                                          <span className="text-slate-200 whitespace-pre-line">
+                                            {masteryRef?.description ||
+                                              'Описание приёма отсутствует в справочнике.'}
+                                          </span>
+                                        </div>
+                                      )}
+                                      <div className="text-slate-400">
+                                        {[
+                                          w.category === 'martial' ? 'Воинское' : 'Простое',
+                                          w.rangeType === 'ranged'
+                                            ? 'Дальнобойное'
+                                            : 'Рукопашное',
+                                          w.damage ? `урон ${w.damage}` : null,
+                                          w.versatileDamage
+                                            ? `двумя руками ${w.versatileDamage}`
+                                            : null,
+                                          w.weight ? `вес ${w.weight}` : null,
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' · ')}
+                                      </div>
+                                      {propRefs.length > 0 && (
+                                        <div className="space-y-1 pt-1 border-t border-slate-800/50 text-slate-300">
+                                          {propRefs.map((pr) => (
+                                            <div key={pr.id}>
+                                              <span className="font-medium text-slate-200">
+                                                {pr.name}:
+                                              </span>{' '}
+                                              <span className="text-slate-400">
+                                                {pr.description}
+                                              </span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
                               );
                             })}
 

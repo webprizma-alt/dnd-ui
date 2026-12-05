@@ -55,6 +55,8 @@ export function PlayerMagicTab({
 }: PlayerMagicTabProps) {
   const [subView, setSubView] = useState<MagicSubView>('combat');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [expandedPickerId, setExpandedPickerId] = useState<string | null>(null);
+  const [bookSort, setBookSort] = useState<'school' | 'level' | 'name'>('school');
   const [previewSlotBySpell, setPreviewSlotBySpell] = useState<Record<string, number>>({});
   const [prepSearch, setPrepSearch] = useState('');
   const [prepLevelFilter, setPrepLevelFilter] = useState<string>('all');
@@ -167,6 +169,14 @@ export function PlayerMagicTab({
 
   const toggleBookSpell = (id: string) => {
     const has = sc.spellbookIds.includes(id);
+    if (
+      !has &&
+      !sc.dmUnlockedPreparation &&
+      profile.minSpellbookExpected > 0 &&
+      sc.spellbookIds.length >= profile.minSpellbookExpected
+    ) {
+      return;
+    }
     const next = has ? sc.spellbookIds.filter((x) => x !== id) : [...sc.spellbookIds, id];
     send({ type: 'player:updateSpellSelections', playerId: player.id, spellbookIds: next });
   };
@@ -187,6 +197,51 @@ export function PlayerMagicTab({
       if (q && !`${sp.name} ${sp.nameEn || ''} ${sp.school}`.toLowerCase().includes(q)) return false;
       return true;
     });
+  };
+
+  const renderPickerDetails = (sp: SpellRef) => {
+    const aoeShort = formatSpellAoeShort(sp);
+    const safeDesc = (sp.playerDescription || '').trim();
+    return (
+      <div className="px-3.5 pb-3 pt-1 border-t border-slate-800/60 bg-[#0B0F17]/50 space-y-1.5 text-xs text-slate-300">
+        <div className="text-[11px] text-slate-400">
+          {[
+            sp.level === 0 ? 'Заговор' : `${sp.level}-й круг`,
+            sp.school,
+            sp.castingTimeText,
+            sp.rangeText,
+            aoeShort,
+            sp.durationText,
+            `Комп.: ${formatSpellComponentsShort(sp)}`,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </div>
+        {sp.damageDice && (
+          <div className="text-[11px] font-mono text-amber-300">
+            {sp.isHealing ? 'Исцеление: ' : 'Урон: '}
+            {sp.damageDice}
+            {!sp.isHealing && sp.damageType ? ` (${sp.damageType.toLowerCase()})` : ''}
+          </div>
+        )}
+        {sp.componentM && sp.materialText && (
+          <div className="text-[11px] text-amber-200/85">Материалы: {sp.materialText}</div>
+        )}
+        {safeDesc ? (
+          <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-line">{safeDesc}</p>
+        ) : (
+          <p className="text-[11px] text-slate-500">Описание отсутствует.</p>
+        )}
+        {sp.level === 0 && sp.cantripScalingText && (
+          <div className="text-[11px] text-slate-400">
+            Усиление с уровнем: {sp.cantripScalingText}
+          </div>
+        )}
+        {sp.level > 0 && sp.upcastText && (
+          <div className="text-[11px] text-slate-400">На высоких кругах: {sp.upcastText}</div>
+        )}
+      </div>
+    );
   };
 
   const slotCircles = Object.keys(profile.maxSlotsByLevel)
@@ -433,7 +488,7 @@ export function PlayerMagicTab({
                 : 'text-slate-300 hover:text-white'
             }`}
           >
-            Книга ({sc.spellbookIds.length})
+            Книга ({sc.spellbookIds.length}/{profile.minSpellbookExpected})
           </button>
         ) : (
           <div className="min-h-[44px] rounded-lg text-[11px] text-slate-500 flex items-center justify-center">
@@ -724,30 +779,49 @@ export function PlayerMagicTab({
                   const selected = sc.cantripIds.includes(sp.id);
                   const blockedAdd =
                     !selected && !sc.dmUnlockedPreparation && sc.cantripIds.length >= profile.cantripsLimit;
+                  const isExpanded = expandedPickerId === `cantrip:${sp.id}`;
                   return (
-                    <button
-                      key={sp.id}
-                      type="button"
-                      disabled={blockedAdd}
-                      onClick={() => toggleCantrip(sp.id)}
-                      className="w-full min-h-[48px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left disabled:opacity-40"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-slate-100">{sp.name}</div>
-                        <div className="text-[11px] text-slate-400">
-                          {sp.school} · {sp.castingTimeText} · {sp.rangeText}
-                        </div>
+                    <div key={sp.id}>
+                      <div className="flex items-stretch">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedPickerId(isExpanded ? null : `cantrip:${sp.id}`)
+                          }
+                          className="flex-1 min-h-[48px] pl-3.5 pr-2 py-2.5 flex items-center justify-between gap-2 text-left"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium text-slate-100">{sp.name}</div>
+                            <div className="text-[11px] text-slate-400">
+                              {sp.school} · {sp.castingTimeText} · {sp.rangeText}
+                            </div>
+                          </div>
+                          {isExpanded ? (
+                            <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={blockedAdd}
+                          onClick={() => toggleCantrip(sp.id)}
+                          aria-label={selected ? 'Убрать заговор' : 'Выбрать заговор'}
+                          className="min-w-[48px] min-h-[48px] px-3 flex items-center justify-center shrink-0 disabled:opacity-35"
+                        >
+                          <span
+                            className={`w-6 h-6 rounded-md border flex items-center justify-center ${
+                              selected
+                                ? 'bg-amber-500 border-amber-400 text-slate-950'
+                                : 'border-slate-700'
+                            }`}
+                          >
+                            {selected && <Check className="w-3.5 h-3.5" />}
+                          </span>
+                        </button>
                       </div>
-                      <span
-                        className={`w-6 h-6 rounded-md border flex items-center justify-center shrink-0 ${
-                          selected
-                            ? 'bg-amber-500 border-amber-400 text-slate-950'
-                            : 'border-slate-700'
-                        }`}
-                      >
-                        {selected && <Check className="w-3.5 h-3.5" />}
-                      </span>
-                    </button>
+                      {isExpanded && renderPickerDetails(sp)}
+                    </div>
                   );
                 })}
               </div>
@@ -783,39 +857,58 @@ export function PlayerMagicTab({
                       sc.preparedSpellIds.length >= profile.preparedLimit;
                     const blockedRemove =
                       selected && !isAlways && !sc.dmUnlockedPreparation && swapMode === 'none';
+                    const isExpanded = expandedPickerId === `prep:${sp.id}`;
                     return (
-                      <button
-                        key={sp.id}
-                        type="button"
-                        disabled={isAlways || blockedAdd || blockedRemove}
-                        onClick={() => togglePreparedSpell(sp.id)}
-                        className="w-full min-h-[48px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left disabled:opacity-45"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-medium text-slate-100">
-                            {sp.name}
-                            {isAlways && (
-                              <span className="text-[11px] text-emerald-400 ml-1.5">Всегда</span>
+                      <div key={sp.id}>
+                        <div className="flex items-stretch">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedPickerId(isExpanded ? null : `prep:${sp.id}`)
+                            }
+                            className="flex-1 min-h-[48px] pl-3.5 pr-2 py-2.5 flex items-center justify-between gap-2 text-left"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-slate-100">
+                                {sp.name}
+                                {isAlways && (
+                                  <span className="text-[11px] text-emerald-400 ml-1.5">Всегда</span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {sp.level}-й круг · {sp.school} · {formatSpellComponentsShort(sp)}
+                                {sp.ritual ? ' · Ритуал' : ''}
+                                {sp.concentration ? ' · Конц.' : ''}
+                              </div>
+                            </div>
+                            {isExpanded ? (
+                              <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
                             )}
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            {sp.level}-й круг · {sp.school} · {formatSpellComponentsShort(sp)}
-                            {sp.ritual ? ' · Ритуал' : ''}
-                            {sp.concentration ? ' · Конц.' : ''}
-                          </div>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isAlways || blockedAdd || blockedRemove}
+                            onClick={() => togglePreparedSpell(sp.id)}
+                            aria-label={selected ? 'Убрать из подготовленных' : 'Подготовить'}
+                            className="min-w-[48px] min-h-[48px] px-3 flex items-center justify-center shrink-0 disabled:opacity-35"
+                          >
+                            <span
+                              className={`w-6 h-6 rounded-md border flex items-center justify-center ${
+                                isAlways
+                                  ? 'bg-emerald-500/30 border-emerald-400 text-emerald-200'
+                                  : selected
+                                    ? 'bg-amber-500 border-amber-400 text-slate-950'
+                                    : 'border-slate-700'
+                              }`}
+                            >
+                              {selected && <Check className="w-3.5 h-3.5" />}
+                            </span>
+                          </button>
                         </div>
-                        <span
-                          className={`w-6 h-6 rounded-md border flex items-center justify-center shrink-0 ${
-                            isAlways
-                              ? 'bg-emerald-500/30 border-emerald-400 text-emerald-200'
-                              : selected
-                                ? 'bg-amber-500 border-amber-400 text-slate-950'
-                                : 'border-slate-700'
-                          }`}
-                        >
-                          {selected && <Check className="w-3.5 h-3.5" />}
-                        </span>
-                      </button>
+                        {isExpanded && renderPickerDetails(sp)}
+                      </div>
                     );
                   })}
                 </div>
@@ -826,82 +919,210 @@ export function PlayerMagicTab({
       )}
 
       {/* WIZARD SPELLBOOK SUB-VIEW */}
-      {subView === 'spellbook' && profile.requiresSpellbook && (
-        <div className="space-y-3">
-          <div className="p-3 rounded-xl bg-[#131A26] border border-slate-800 text-xs text-slate-300">
-            Записано в книге:{' '}
-            <strong className="font-mono text-amber-300">{sc.spellbookIds.length}</strong> · базово для{' '}
-            {player.level} ур.: {profile.minSpellbookExpected} (6 на 1 ур., +2 за каждый новый уровень;
-            сверх этого можно вписывать свитки).
-          </div>
+      {subView === 'spellbook' && profile.requiresSpellbook && (() => {
+        const bookLimit = profile.minSpellbookExpected;
+        const bookCount = sc.spellbookIds.length;
+        const bookAtLimit = !sc.dmUnlockedPreparation && bookLimit > 0 && bookCount >= bookLimit;
+        const bookFiltered = filterList(classLeveledSpells);
 
-          {!hasSpellbook && !sc.dmUnlockedPreparation ? (
-            <div className="p-4 rounded-2xl bg-rose-950/30 border border-rose-500/40 text-xs text-rose-200">
-              Книга заклинаний отсутствует в инвентаре.
-            </div>
-          ) : (
-            <>
-              <div className="flex gap-2">
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={prepSearch}
-                    onChange={(e) => setPrepSearch(e.target.value)}
-                    placeholder="Поиск заклинаний Волшебника..."
-                    className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-[#131A26] border border-slate-800 text-xs text-slate-100"
-                  />
-                </div>
-                <select
-                  value={prepLevelFilter}
-                  onChange={(e) => setPrepLevelFilter(e.target.value)}
-                  className="min-h-[44px] px-3 rounded-xl bg-[#131A26] border border-slate-800 text-xs text-slate-200"
+        const renderBookRow = (sp: SpellRef) => {
+          const inBook = sc.spellbookIds.includes(sp.id);
+          const blockedAdd = !inBook && bookAtLimit;
+          const isExpanded = expandedPickerId === `book:${sp.id}`;
+          return (
+            <div key={sp.id}>
+              <div className="flex items-stretch">
+                <button
+                  type="button"
+                  onClick={() => setExpandedPickerId(isExpanded ? null : `book:${sp.id}`)}
+                  className="flex-1 min-h-[48px] pl-3.5 pr-2 py-2.5 flex items-center justify-between gap-2 text-left"
                 >
-                  <option value="all">Все</option>
-                  {[1, 2, 3, 4, 5, 6, 7, 8, 9]
-                    .filter((l) => sc.dmUnlockedPreparation || l <= Math.max(1, maxAccessibleCircle))
-                    .map((l) => (
-                      <option key={l} value={String(l)}>
-                        {l} кр.
-                      </option>
-                    ))}
-                </select>
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-slate-100">{sp.name}</div>
+                    <div className="text-[11px] text-slate-400">
+                      {sp.level}-й круг · {sp.school} · {formatSpellComponentsShort(sp)}
+                      {sp.ritual ? ' · Ритуал' : ''}
+                      {sp.concentration ? ' · Конц.' : ''}
+                    </div>
+                  </div>
+                  {isExpanded ? (
+                    <ChevronUp className="w-4 h-4 text-slate-500 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={blockedAdd}
+                  onClick={() => toggleBookSpell(sp.id)}
+                  aria-label={inBook ? 'Убрать из книги' : 'Записать в книгу'}
+                  className="min-w-[48px] min-h-[48px] px-3 flex items-center justify-center shrink-0 disabled:opacity-35"
+                >
+                  <span
+                    className={`w-6 h-6 rounded-md border flex items-center justify-center ${
+                      inBook
+                        ? 'bg-sky-500 border-sky-400 text-slate-950'
+                        : 'border-slate-700'
+                    }`}
+                  >
+                    {inBook && <Check className="w-3.5 h-3.5" />}
+                  </span>
+                </button>
               </div>
+              {isExpanded && renderPickerDetails(sp)}
+            </div>
+          );
+        };
 
-              <div className="divide-y divide-slate-800/80 rounded-2xl bg-[#131A26] border border-slate-800 overflow-hidden">
-                {filterList(classLeveledSpells).map((sp) => {
-                  const inBook = sc.spellbookIds.includes(sp.id);
-                  return (
-                    <button
-                      key={sp.id}
-                      type="button"
-                      onClick={() => toggleBookSpell(sp.id)}
-                      className="w-full min-h-[48px] px-3.5 py-2.5 flex items-center justify-between gap-3 text-left"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-slate-100">{sp.name}</div>
-                        <div className="text-[11px] text-slate-400">
-                          {sp.level}-й круг · {sp.school} · {formatSpellComponentsShort(sp)}
-                          {sp.ritual ? ' · Ритуал' : ''}
-                        </div>
-                      </div>
-                      <span
-                        className={`w-6 h-6 rounded-md border flex items-center justify-center shrink-0 ${
-                          inBook
-                            ? 'bg-sky-500 border-sky-400 text-slate-950'
-                            : 'border-slate-700'
-                        }`}
-                      >
-                        {inBook && <Check className="w-3.5 h-3.5" />}
-                      </span>
-                    </button>
-                  );
-                })}
+        const groupedBySchool: Array<{ school: string; items: SpellRef[] }> = [];
+        if (bookSort === 'school') {
+          const map = new Map<string, SpellRef[]>();
+          for (const sp of bookFiltered) {
+            const key = sp.school || 'Прочее';
+            const arr = map.get(key) ?? [];
+            arr.push(sp);
+            map.set(key, arr);
+          }
+          for (const [school, items] of Array.from(map.entries()).sort((a, b) =>
+            a[0].localeCompare(b[0], 'ru')
+          )) {
+            items.sort((a, b) =>
+              a.level !== b.level ? a.level - b.level : a.name.localeCompare(b.name, 'ru')
+            );
+            groupedBySchool.push({ school, items });
+          }
+        }
+
+        const flatSorted =
+          bookSort === 'level'
+            ? [...bookFiltered].sort((a, b) =>
+                a.level !== b.level
+                  ? a.level - b.level
+                  : a.school !== b.school
+                    ? a.school.localeCompare(b.school, 'ru')
+                    : a.name.localeCompare(b.name, 'ru')
+              )
+            : [...bookFiltered].sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+
+        return (
+          <div className="space-y-3">
+            <div
+              className={`p-3 rounded-xl border text-xs ${
+                bookCount < bookLimit
+                  ? 'bg-amber-950/20 border-amber-500/40 text-amber-100'
+                  : 'bg-[#131A26] border-slate-800 text-slate-300'
+              }`}
+            >
+              Записано в книге:{' '}
+              <strong className="font-mono text-amber-300">
+                {bookCount}/{bookLimit}
+              </strong>{' '}
+              для {player.level} ур. (6 на 1 ур., +2 за каждый новый уровень).{' '}
+              {bookAtLimit && !sc.dmUnlockedPreparation ? (
+                <span className="text-slate-400">
+                  Лимит достигнут — свитки сверх лимита добавляет ДМ.
+                </span>
+              ) : bookCount < bookLimit ? (
+                <span className="text-amber-300">
+                  Осталось выбрать: {bookLimit - bookCount}.
+                </span>
+              ) : null}
+              <div className="text-[11px] text-slate-400 mt-1">
+                Нажмите на название, чтобы открыть описание; на галочку справа — чтобы записать в книгу.
               </div>
-            </>
-          )}
-        </div>
-      )}
+            </div>
+
+            {!hasSpellbook && !sc.dmUnlockedPreparation ? (
+              <div className="p-4 rounded-2xl bg-rose-950/30 border border-rose-500/40 text-xs text-rose-200">
+                Книга заклинаний отсутствует в инвентаре.
+              </div>
+            ) : (
+              <>
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={prepSearch}
+                      onChange={(e) => setPrepSearch(e.target.value)}
+                      placeholder="Поиск заклинаний Волшебника..."
+                      className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-[#131A26] border border-slate-800 text-xs text-slate-100"
+                    />
+                  </div>
+                  <select
+                    value={prepLevelFilter}
+                    onChange={(e) => setPrepLevelFilter(e.target.value)}
+                    className="min-h-[44px] px-3 rounded-xl bg-[#131A26] border border-slate-800 text-xs text-slate-200"
+                  >
+                    <option value="all">Все</option>
+                    {[1, 2, 3, 4, 5, 6, 7, 8, 9]
+                      .filter((l) => sc.dmUnlockedPreparation || l <= Math.max(1, maxAccessibleCircle))
+                      .map((l) => (
+                        <option key={l} value={String(l)}>
+                          {l} кр.
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                {/* Sort switcher */}
+                <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#131A26] border border-slate-800 text-[11px]">
+                  {(
+                    [
+                      ['school', 'По типу (школе)'],
+                      ['level', 'По кругу'],
+                      ['name', 'По алфавиту'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setBookSort(key)}
+                      className={`min-h-[36px] rounded-lg font-medium transition-colors ${
+                        bookSort === key
+                          ? 'bg-amber-500 text-slate-950 font-semibold'
+                          : 'text-slate-300 hover:text-slate-100'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {bookFiltered.length === 0 ? (
+                  <div className="p-4 rounded-2xl bg-[#131A26] border border-slate-800 text-xs text-slate-500 text-center">
+                    Заклинания не найдены.
+                  </div>
+                ) : bookSort === 'school' ? (
+                  <div className="space-y-3">
+                    {groupedBySchool.map(({ school, items }) => {
+                      const inGroupCount = items.filter((s) => sc.spellbookIds.includes(s.id)).length;
+                      return (
+                        <div key={school} className="space-y-1">
+                          <div className="text-[11px] uppercase tracking-wider text-slate-400 px-1 flex items-center justify-between">
+                            <span>{school}</span>
+                            <span className="font-mono text-slate-500">
+                              {inGroupCount > 0 ? `${inGroupCount} в книге · ` : ''}
+                              {items.length}
+                            </span>
+                          </div>
+                          <div className="divide-y divide-slate-800/80 rounded-2xl bg-[#131A26] border border-slate-800 overflow-hidden">
+                            {items.map(renderBookRow)}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-800/80 rounded-2xl bg-[#131A26] border border-slate-800 overflow-hidden">
+                    {flatSorted.map(renderBookRow)}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }

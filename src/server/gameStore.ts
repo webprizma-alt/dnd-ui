@@ -2159,6 +2159,18 @@ export class GameStore {
           if (unlocked) return true;
           return sp.level <= Math.max(1, maxCircle) && sp.classIds.some((cid) => allowedLists.has(cid));
         });
+        const prevBookCount = sc.spellbookIds.filter((id) => spellMap.has(id)).length;
+        if (
+          !unlocked &&
+          profile.minSpellbookExpected > 0 &&
+          nextBook.length > profile.minSpellbookExpected &&
+          nextBook.length > prevBookCount
+        ) {
+          return {
+            changed: false,
+            error: `Превышен лимит книги заклинаний для ${player.level}-го уровня (${nextBook.length}/${profile.minSpellbookExpected}). Свитки сверх лимита добавляет ДМ.`,
+          };
+        }
         sc.spellbookIds = nextBook;
         sc.preparedSpellIds = sc.preparedSpellIds.filter((id) => nextBook.includes(id));
       }
